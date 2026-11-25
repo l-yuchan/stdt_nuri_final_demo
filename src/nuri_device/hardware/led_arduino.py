@@ -87,7 +87,14 @@ class ArduinoLed:
         self._connection.close()
 
     def _send(self, command: str, attempts: int = SEND_ATTEMPTS) -> str:
-        """Send a command and require an OK/ERR reply, retrying a dead link."""
+        """Send a command and require the ack that echoes *this* command.
+
+        The board answers ``OK <command>``. A reply for another command (a
+        delayed ack from a previous write) is not an acknowledgement and the
+        command is sent again; otherwise the host would report an exhibit lit
+        that the board never turned on.
+        """
+        expected = self._expected_reply(command)
         last: Exception | None = None
         for _attempt in range(attempts):
             try:
@@ -97,8 +104,16 @@ class ArduinoLed:
                 continue
             if reply.startswith("ERR"):
                 raise HardwareError(f"board rejected {command!r}: {reply}")
+            if not reply.startswith(expected):
+                last = HardwareError(f"stale ack {reply!r} for {command!r}")
+                continue
             return reply
-        raise HardwareError(f"no reply to {command!r} after {attempts} attempts: {last}")
+        raise HardwareError(f"no matching ack for {command!r} after {attempts} attempts: {last}")
+
+    @staticmethod
+    def _expected_reply(command: str) -> str:
+        """The reply prefix the firmware echoes for ``command``."""
+        return "PONG" if command.strip() == "P" else f"OK {command.strip()}"
 
     def _command(self, command: str, accept: tuple[str, ...] = ("OK", "ERR", "PONG", "Q")) -> str:
         """Write one line and return the first reply starting with an accepted prefix.

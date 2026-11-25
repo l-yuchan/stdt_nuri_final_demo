@@ -21,6 +21,7 @@ class FirmwareSim:
     def __init__(self, banner: bool = False, drop_writes: int = 0) -> None:
         self.states = {number: 0 for number in range(1, 17)}
         self.received: list[str] = []
+        self.queued: list[str] = []
         self._outbox: list[str] = []
         self._banner = banner
         self.drop_writes = drop_writes
@@ -34,6 +35,9 @@ class FirmwareSim:
         if self._banner:
             self._banner = False
             self._outbox.append("READY led-controller 1f v1")
+        if self.queued:
+            self._outbox.extend(self.queued)
+            self.queued.clear()
         self._outbox.append(self._handle(command))
         return len(data)
 
@@ -128,5 +132,21 @@ def test_a_dropped_write_is_retried() -> None:
 def test_a_dead_link_raises_hardware_error() -> None:
     board = FirmwareSim(drop_writes=99)
     led = ArduinoLed(board)
-    with pytest.raises(HardwareError, match="no reply"):
+    with pytest.raises(HardwareError, match="no matching ack"):
         led.apply({1: 1})
+
+
+def test_a_stale_ack_for_another_command_is_not_accepted() -> None:
+    """A delayed OK for the previous command must not acknowledge this one."""
+    board = FirmwareSim()
+    board.queued.append("OK C")
+    led = ArduinoLed(board)
+    led.apply({7: 1})
+    assert board.states[7] == 1
+    assert led.status()["states"] == {"7": 1}
+
+
+def test_expected_reply_echoes_the_command() -> None:
+    assert ArduinoLed._expected_reply("P") == "PONG"
+    assert ArduinoLed._expected_reply("C") == "OK C"
+    assert ArduinoLed._expected_reply("S 12 2") == "OK S 12 2"
