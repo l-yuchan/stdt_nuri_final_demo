@@ -9,6 +9,7 @@ does not prove the wiring.
 from __future__ import annotations
 
 import pytest
+import serial
 
 from nuri_device.hardware.base import HardwareError
 from nuri_device.hardware.led_arduino import ArduinoLed
@@ -17,14 +18,22 @@ from nuri_device.hardware.led_arduino import ArduinoLed
 class FirmwareSim:
     """Line-oriented imitation of the Uno sketch."""
 
-    def __init__(self) -> None:
+    def __init__(self, banner: bool = False, drop_writes: int = 0) -> None:
         self.states = {number: 0 for number in range(1, 17)}
         self.received: list[str] = []
         self._outbox: list[str] = []
+        self._banner = banner
+        self.drop_writes = drop_writes
 
     def write(self, data: bytes) -> int:
+        if self.drop_writes > 0:
+            self.drop_writes -= 1
+            raise serial.SerialException("device disconnected")
         command = data.decode("ascii").strip()
         self.received.append(command)
+        if self._banner:
+            self._banner = False
+            self._outbox.append("READY led-controller 1f v1")
         self._outbox.append(self._handle(command))
         return len(data)
 
@@ -91,3 +100,33 @@ def test_status_starts_empty() -> None:
     led = ArduinoLed(FirmwareSim())
     assert led.status()["states"] == {}
     assert led.status()["backend"].startswith("arduino:")
+
+
+def test_ping_and_query_round_trip() -> None:
+    board = FirmwareSim(banner=True)
+    led = ArduinoLed(board)
+    assert led._command("P", ("PONG",)) == "PONG led-controller 1f v1"
+    assert led._command("S 7 2", ("OK",)) == "OK S 7 2"
+    reply = led._command("Q", ("Q",))
+    assert "7:2" in reply
+
+
+def test_a_late_boot_banner_is_not_taken_as_an_ack() -> None:
+    board = FirmwareSim(banner=True)
+    led = ArduinoLed(board)
+    assert led._send("C") == "OK C"
+    assert set(board.states.values()) == {0}
+
+
+def test_a_dropped_write_is_retried() -> None:
+    board = FirmwareSim(drop_writes=1)
+    led = ArduinoLed(board)
+    led.apply({5: 1})
+    assert board.states[5] == 1
+
+
+def test_a_dead_link_raises_hardware_error() -> None:
+    board = FirmwareSim(drop_writes=99)
+    led = ArduinoLed(board)
+    with pytest.raises(HardwareError, match="no reply"):
+        led.apply({1: 1})

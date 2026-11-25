@@ -17,6 +17,7 @@ from nuri_device.hardware.base import HardwareError
 
 READY_PREFIX = "READY"
 ACK_TIMEOUT_S = 2.0
+SEND_ATTEMPTS = 3
 
 
 def find_arduino_port() -> str | None:
@@ -85,22 +86,41 @@ class ArduinoLed:
         """Release the serial port."""
         self._connection.close()
 
-    def _send(self, command: str) -> str:
-        reply = self._command(command)
-        if reply.startswith("ERR"):
-            raise HardwareError(f"board rejected {command!r}: {reply}")
-        return reply
+    def _send(self, command: str, attempts: int = SEND_ATTEMPTS) -> str:
+        """Send a command and require an OK/ERR reply, retrying a dead link."""
+        last: Exception | None = None
+        for _attempt in range(attempts):
+            try:
+                reply = self._command(command, ("OK", "ERR"))
+            except (HardwareError, serial.SerialException, OSError) as error:
+                last = error
+                continue
+            if reply.startswith("ERR"):
+                raise HardwareError(f"board rejected {command!r}: {reply}")
+            return reply
+        raise HardwareError(f"no reply to {command!r} after {attempts} attempts: {last}")
 
-    def _command(self, command: str) -> str:
-        self._connection.write(f"{command}\n".encode("ascii"))
-        self._connection.flush()
+    def _command(self, command: str, accept: tuple[str, ...] = ("OK", "ERR", "PONG", "Q")) -> str:
+        """Write one line and return the first reply starting with an accepted prefix.
+
+        Anything else on the wire (a late ``READY`` banner, a bootloader message)
+        is skipped rather than mistaken for the acknowledgement of this command.
+        """
+        try:
+            self._connection.write(f"{command}\n".encode("ascii"))
+            self._connection.flush()
+        except (serial.SerialException, OSError) as error:
+            raise HardwareError(f"serial write failed: {error}") from error
         deadline = time.monotonic() + ACK_TIMEOUT_S
         while time.monotonic() < deadline:
-            raw = self._connection.readline()
+            try:
+                raw = self._connection.readline()
+            except (serial.SerialException, OSError) as error:
+                raise HardwareError(f"serial read failed: {error}") from error
             if not raw:
                 continue
             line = raw.decode("ascii", errors="replace").strip()
-            if line:
+            if line.startswith(accept):
                 return line
-        message = f"no reply to {command!r} within {ACK_TIMEOUT_S}s"
+        message = f"no accepted reply to {command!r} within {ACK_TIMEOUT_S}s"
         raise HardwareError(message)

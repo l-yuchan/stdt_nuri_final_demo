@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from nuri_device.config import AppConfig
+from nuri_device.config import AppConfig, LedConfig
+from nuri_device.hardware.base import HardwareError
 from nuri_device.pipeline import Pipeline
 
 ARTS_TEXT = (
@@ -69,6 +70,41 @@ def test_led_commands_are_recorded(session_pipeline: Pipeline, tmp_path: Path) -
 def test_empty_text_is_rejected(session_pipeline: Pipeline, text: str) -> None:
     with pytest.raises(ValueError, match="empty"):
         session_pipeline.analyze(text, speak=False)
+
+
+def test_a_dead_led_does_not_discard_the_result(
+    session_pipeline: Pipeline, tmp_path: Path
+) -> None:
+    """The recommendation must survive a board that vanished mid-session."""
+
+    class DeadLed:
+        @property
+        def name(self) -> str:
+            return "dead"
+
+        def apply(self, states: dict[int, int]) -> None:
+            del states
+            raise HardwareError("no reply to 'C' after 3 attempts")
+
+        def clear(self) -> None:
+            raise HardwareError("no reply to 'C' after 3 attempts")
+
+        def status(self) -> dict[str, object]:
+            return {"backend": "dead", "states": {}}
+
+    settings = AppConfig(
+        runs_dir=tmp_path / "runs",
+        data_dir=Path(session_pipeline.config.data_dir),
+        ml=session_pipeline.config.ml,
+        led=LedConfig(backend="mock"),
+        audio=session_pipeline.config.audio,
+        speaker=session_pipeline.config.speaker,
+    )
+    pipeline = Pipeline.build(settings)
+    pipeline._hardware.led = DeadLed()
+    result = pipeline.analyze("아이가 친구와 역할놀이를 했어요.", speak=False)
+    assert result["recommendation"]["primary"]["id"]
+    assert any("LED output failed" in note for note in result["notes"])
 
 
 def test_state_reports_backends_and_bank_size(session_pipeline: Pipeline) -> None:
