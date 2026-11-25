@@ -39,6 +39,7 @@ def test_every_type_points_at_real_exhibits() -> None:
         for number in item.secondary_exhibits:
             assert number in catalog.exhibits
         assert item.reason
+        assert item.reason_weak
 
 
 def test_recommendation_follows_rank_order() -> None:
@@ -54,6 +55,9 @@ def test_recommendation_follows_rank_order() -> None:
     weakness = catalog.choose(ranked, "weakness")
     assert strength.key == "예술경험>의사소통"
     assert weakness.key == "신체운동·건강>자연탐구"
+    assert "가장 크게 보였고" in strength.reason
+    assert "가장 크게 보였고" not in weakness.reason
+    assert "덜 드러났고" in weakness.reason
 
 
 def test_unknown_basis_is_rejected() -> None:

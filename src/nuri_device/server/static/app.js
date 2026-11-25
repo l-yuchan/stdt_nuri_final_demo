@@ -10,6 +10,7 @@ const state = {
   catalog: null,
   recording: false,
   busy: false,
+  speak: true,
   last: null,
 };
 
@@ -29,6 +30,7 @@ const els = {
   form: document.getElementById("text-form"),
   input: document.getElementById("text-input"),
   banner: document.getElementById("banner"),
+  mute: document.getElementById("mute"),
   sessionNote: document.getElementById("session-note"),
   mapNote: document.getElementById("map-note"),
 };
@@ -274,7 +276,7 @@ async function analyze(text) {
   state.busy = true;
   setStatus("아이 이야기를 읽고 있어요", true);
   try {
-    const result = await post("/api/analyze", { text });
+    const result = await post("/api/analyze", { text, speak: state.speak });
     renderResult(result);
     setStatus("추천을 준비했어요");
   } catch (error) {
@@ -309,7 +311,7 @@ async function toggleTalk() {
   state.busy = true;
   setStatus("목소리를 글로 옮기고 있어요", true);
   try {
-    const result = await post("/api/listen/stop");
+    const result = await post(`/api/listen/stop?speak=${state.speak}`);
     renderResult(result);
     setStatus("추천을 준비했어요");
   } catch (error) {
@@ -337,6 +339,12 @@ async function boot() {
 }
 
 els.talk.addEventListener("click", toggleTalk);
+
+els.mute.addEventListener("click", () => {
+  state.speak = !state.speak;
+  els.mute.setAttribute("aria-pressed", String(state.speak));
+  els.mute.textContent = state.speak ? "소리 켜짐" : "소리 꺼짐";
+});
 
 els.form.addEventListener("submit", (event) => {
   event.preventDefault();

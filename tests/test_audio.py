@@ -64,6 +64,8 @@ def test_pcm16_wav_is_decoded_to_float_range(tmp_path: Path) -> None:
     assert decoded.dtype == np.float32
     assert len(decoded) == 1600
     assert float(np.abs(decoded).max()) <= 1.0
+    assert float(np.abs(decoded).max()) > 0.5
+    assert float(np.sqrt((decoded.astype(np.float64) ** 2).mean())) > 0.1
 
 
 def test_other_wav_formats_fall_back_to_the_path(tmp_path: Path) -> None:

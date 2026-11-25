@@ -63,6 +63,15 @@ def build(data_dir: Path) -> dict[str, object]:
             primary = POOLS[first][others.index(second)]
             secondary = [item for item in POOLS[second] if item != primary][:2]
             primary_title = exhibit_titles[primary]
+            strength_reason = (
+                f"{first} 성향이 가장 크게 보였고, {second} 성향이 뒤따랐어요. "
+                f"{primary}번 '{primary_title}'에서 {HOOK[first]}를 시작으로, "
+                f"{HOOK[second]}로 이어 가 보세요."
+            )
+            weakness_reason = (
+                f"{first} 영역이 상대적으로 덜 드러났고, {second} 영역이 그다음이었어요. "
+                f"{primary}번 '{primary_title}'에서 {HOOK[first]}를 경험해 보세요."
+            )
             types.append(
                 {
                     "key": f"{first}>{second}",
@@ -71,11 +80,8 @@ def build(data_dir: Path) -> dict[str, object]:
                     "second_area": second,
                     "primary_exhibit": primary,
                     "secondary_exhibits": secondary,
-                    "reason": (
-                        f"{first} 성향이 가장 크게 보였고, {second} 성향이 뒤따랐어요. "
-                        f"{primary}번 '{primary_title}'에서 {HOOK[first]}를 시작으로, "
-                        f"{HOOK[second]}로 이어 가 보세요."
-                    ),
+                    "reason": strength_reason,
+                    "reason_weak": weakness_reason,
                 }
             )
     return {

@@ -82,6 +82,29 @@ body {
   font-size: 13px;
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ghost {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ghost[aria-pressed="false"] {
+  border-color: rgba(245, 181, 68, 0.55);
+  color: var(--amber);
+}
+
 .status {
   padding: 8px 14px;
   border: 1px solid var(--line);
@@ -288,6 +311,7 @@ body {
 }
 
 .bar-track {
+  display: block;
   height: 7px;
   border-radius: 999px;
   background: #222c37;
@@ -295,7 +319,9 @@ body {
 }
 
 .bar-fill {
+  display: block;
   height: 100%;
+  min-width: 2px;
   border-radius: 999px;
   transition: width 500ms ease;
 }

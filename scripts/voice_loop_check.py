@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import time
 from datetime import UTC, datetime
@@ -42,6 +43,11 @@ def overlap_ratio(reference: str, heard: str) -> float:
         return 0.0
     hits = sum(1 for char in reference_chars if char in heard_chars)
     return round(hits / len(reference_chars), 3)
+
+
+def sequence_ratio(reference: str, heard: str) -> float:
+    """Order-sensitive similarity, which is the honest transcription measure."""
+    return round(difflib.SequenceMatcher(None, reference, heard).ratio(), 3)
 
 
 def main() -> None:
@@ -92,6 +98,7 @@ def main() -> None:
         "spoken": args.text,
         "transcript": transcript,
         "character_overlap": overlap_ratio(args.text, transcript),
+        "sequence_ratio": sequence_ratio(args.text, transcript),
         "tts_wav": str(tts_path),
         "heard_wav": str(heard_path),
         "transcriber": transcriber.name,
@@ -107,7 +114,7 @@ def main() -> None:
     print(f"[4/4] {out_dir / 'summary.json'}")
     print(
         json.dumps(
-            {key: summary[key] for key in ("transcript", "character_overlap")},
+            {key: summary[key] for key in ("transcript", "character_overlap", "sequence_ratio")},
             ensure_ascii=False,
         )
     )

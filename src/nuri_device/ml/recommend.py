@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,7 @@ class PersonalityType:
     primary_exhibit: int
     secondary_exhibits: tuple[int, ...]
     reason: str
+    reason_weak: str = ""
 
 
 class Catalog:
@@ -100,6 +101,7 @@ class Catalog:
                 primary_exhibit=int(item["primary_exhibit"]),
                 secondary_exhibits=tuple(int(value) for value in item["secondary_exhibits"]),
                 reason=str(item["reason"]),
+                reason_weak=str(item.get("reason_weak", "")),
             )
             for item in types_payload["types"]
         }
@@ -139,7 +141,10 @@ class Catalog:
         if key not in self._types:
             message = f"no personality type for {key}"
             raise KeyError(message)
-        return self._types[key]
+        chosen = self._types[key]
+        if basis == "weakness" and chosen.reason_weak:
+            return replace(chosen, reason=chosen.reason_weak)
+        return chosen
 
     def payload(self) -> dict[str, Any]:
         """Return the catalogue the browseable map needs, without analysis."""

@@ -50,6 +50,9 @@ python scripts/voice_loop_check.py           # TTS → 스피커 → 마이크 �
 
 `voice_loop_check.py`는 한국어 문장을 스피커로 내보내고 같은 방에서 마이크로 받아 전사한 뒤,
 키오스크와 같은 파이프라인에 넣는다. 결과 WAV와 `summary.json`은 `runs/voice-checks/`에 남는다.
+`summary.json`의 `sequence_ratio`가 순서를 반영한 전사 일치도이고, `character_overlap`은 참고용이다.
+
+화면 오른쪽 위 `소리 켜짐/꺼짐` 버튼으로 TTS만 끌 수 있다.
 
 ## 구성
 
