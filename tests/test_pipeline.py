@@ -76,3 +76,23 @@ def test_state_reports_backends_and_bank_size(session_pipeline: Pipeline) -> Non
     assert state["indicators"]["count"] == 59
     assert state["backends"]["led"] == "mock"
     assert state["led"]["backend"] == "mock"
+
+
+def test_a_failing_log_does_not_discard_the_result(
+    session_pipeline: Pipeline, tmp_path: Path
+) -> None:
+    """A full disk must not throw away a recommendation the user already saw."""
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+    settings = AppConfig(
+        runs_dir=blocked,
+        data_dir=Path(session_pipeline.config.data_dir),
+        ml=session_pipeline.config.ml,
+        led=session_pipeline.config.led,
+        audio=session_pipeline.config.audio,
+        speaker=session_pipeline.config.speaker,
+    )
+    pipeline = Pipeline.build(settings)
+    result = pipeline.analyze("아이가 블록으로 탑을 쌓았어요.", speak=False)
+    assert result["recommendation"]["primary"]["id"]
+    assert "세션 로그를 기록하지 못했습니다" in result["notes"]

@@ -221,11 +221,17 @@ class Pipeline:
         }
 
     def _log(self, result: dict[str, Any]) -> None:
-        self._config.runs_dir.mkdir(parents=True, exist_ok=True)
         path = self._config.runs_dir / "sessions.jsonl"
         row = {"ts": datetime.now(tz=UTC).isoformat(timespec="seconds"), **result}
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        try:
+            self._config.runs_dir.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError as error:
+            # A full disk must not throw away a recommendation the user already
+            # heard and saw; the missing log line is reported instead.
+            LOGGER.warning("could not write %s: %s", path, error)
+            result.setdefault("notes", []).append("세션 로그를 기록하지 못했습니다")
 
 
 def _exhibit_payload(exhibit: Exhibit) -> dict[str, Any]:

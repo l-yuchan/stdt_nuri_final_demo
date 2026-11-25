@@ -37,12 +37,16 @@ class MockLed:
     def _record(self, action: str, states: dict[int, int]) -> None:
         if self._log_path is None:
             return
-        self._log_path.parent.mkdir(parents=True, exist_ok=True)
         row = {
             "ts": datetime.now(tz=UTC).isoformat(timespec="seconds"),
             "backend": self.name,
             "action": action,
             "states": {str(key): value for key, value in sorted(states.items())},
         }
-        with self._log_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        try:
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._log_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            # The mock log is diagnostic only; a full disk must not stop the map.
+            return
