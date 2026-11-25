@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>누리 가이드 · 서울상상나라 1F</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>누리 가이드</h1>
+          <p>서울상상나라 1F · 부모님의 이야기로 아이의 놀이를 찾아드려요</p>
+        </div>
+      </div>
+      <div class="status" id="status" role="status" aria-live="polite">준비됨</div>
+    </header>
+
+    <main class="layout">
+      <section class="map-panel" aria-labelledby="map-title">
+        <div class="panel-head">
+          <h2 id="map-title">1F 전시 지도</h2>
+          <span class="map-note" id="map-note">도식 배치 · 추천 지점에 불이 들어옵니다</span>
+        </div>
+        <svg id="map" viewBox="0 0 1000 640" role="img" aria-label="1층 전시 지도"></svg>
+        <div class="map-legend">
+          <span><i class="dot primary"></i>추천</span>
+          <span><i class="dot secondary"></i>함께 가 볼 곳</span>
+          <span><i class="dot"></i>다른 전시</span>
+        </div>
+      </section>
+
+      <section class="result-panel" aria-labelledby="result-title">
+        <div class="panel-head">
+          <h2 id="result-title">아이 이야기</h2>
+          <span class="map-note" id="session-note"></span>
+        </div>
+
+        <div class="idle" id="idle">
+          <p class="idle-lead">아이의 놀이 이야기를 들려주세요.</p>
+          <p class="idle-sub">
+            무엇을 만들었는지, 누구와 놀았는지, 어떤 말을 했는지 편하게 말씀하시면 됩니다.
+          </p>
+        </div>
+
+        <div class="result" id="result" hidden>
+          <div class="type-card">
+            <p class="eyebrow">성격유형</p>
+            <p class="type-name" id="type-name"></p>
+            <p class="type-areas" id="type-areas"></p>
+          </div>
+
+          <div class="block">
+            <p class="block-title">들은 이야기</p>
+            <p class="transcript" id="transcript"></p>
+          </div>
+
+          <div class="block">
+            <p class="block-title">영역별 확률</p>
+            <ul class="bars" id="bars"></ul>
+            <p class="fineprint">
+              확률은 문장별 값을 평균한 것입니다. 영역의 순서 자체는 검증된 판단이 아닙니다.
+            </p>
+          </div>
+
+          <div class="block">
+            <p class="block-title">추천 전시</p>
+            <div class="recommend" id="recommend"></div>
+          </div>
+
+          <div class="block">
+            <p class="block-title">근거가 된 이야기 <span class="tag">후보</span></p>
+            <ul class="evidence" id="evidence"></ul>
+            <p class="fineprint">
+              문장과 지표를 이어 주는 후보입니다. 지표 연결 정확도는 실험에서 24% 수준이라
+              확정된 판정으로 보지 않습니다.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="controls">
+      <button id="talk" class="talk" type="button">
+        <span class="talk-icon" aria-hidden="true"></span>
+        <span id="talk-label">말씀해 주세요</span>
+      </button>
+      <form class="text-entry" id="text-form">
+        <label class="sr-only" for="text-input">아이 이야기를 글로 입력</label>
+        <textarea
+          id="text-input"
+          rows="1"
+          placeholder="마이크가 없거나 조용히 입력하려면 여기에 적어 주세요"
+        ></textarea>
+        <button type="submit">분석</button>
+      </form>
+    </footer>
+
+    <div class="banner" id="banner" hidden></div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
