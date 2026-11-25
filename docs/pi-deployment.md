@@ -12,36 +12,40 @@ ML·화면·판정 규칙은 손대지 않는다. 아래는 그 순서다.
 
 ## 1. 코드와 모델
 
+두 저장소를 **같은 부모 디렉터리**에 둔다. `pyproject.toml`이 `../nuri-mvp`를 경로 의존성으로 보기 때문이다.
+
 ```sh
-# 랩탑에서
+# 랩탑에서 (nuri-device와 nuri-mvp를 ~/nuri 아래에 나란히 둔다)
 rsync -a --exclude .venv --exclude .pio --exclude runs \
-  nuri-device/ pi@raspberrypi:~/nuri/
-rsync -a nuri-mvp/models pi@raspberrypi:~/nuri-mvp/
+  nuri-device/ pi@raspberrypi:~/nuri/nuri-device/
+rsync -a --exclude .venv --exclude .pytest_cache --exclude .ruff_cache \
+  nuri-mvp/ pi@raspberrypi:~/nuri/nuri-mvp/
 ```
 
-`nuri-mvp` 패키지도 필요하다. `pyproject.toml`이 `../nuri-mvp`를 경로 의존성으로 보므로
-`~/nuri/nuri-device` 옆에 `~/nuri/nuri-mvp`가 있어야 한다. 모델만 복사하려면 `[ml] model_dir`을
-그 경로로 지정한다.
+`nuri-mvp`는 모델 파일만이 아니라 **패키지 전체**가 필요하다(`pip install -e`가 `pyproject.toml`을 읽는다).
+모델만 따로 두고 싶다면 `[ml] model_dir`을 모델 디렉터리로 직접 지정한다.
 
-## 2. 파이썬 환경
+## 2. 파이썬 환경과 GPIO 스택
 
 ```sh
+sudo apt update
+sudo apt install -y espeak-ng python3-lgpio   # TTS와 Pi 5 GPIO(lgpio) 백엔드
+
 cd ~/nuri/nuri-device
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[semantic]"
+uv pip install --python .venv/bin/python -e ".[semantic,pi]"
 # torch가 무거우면 E5를 포기하고:
-uv pip install --python .venv/bin/python -e .
+uv pip install --python .venv/bin/python -e ".[pi]"
 ```
 
-- E5(`sentence-transformers` + `torch`)는 약 1GB다. 파이 5 8GB에서는 돌지만 첫 로드가 느리다.
-- torch 없이 가려면 `[ml] extractor = "tfidf"`로 두면 된다. 지표 연결 품질은 떨어지고(실험 기준
-  R@1 19.7% vs E5 24.2%), 시작은 훨씬 가볍다.
-- `faster-whisper`는 CTranslate2 ARM64 휠로 CPU(int8)에서 돈다. 모델은 첫 실행 때
-  `~/.cache/huggingface`에 받아 두면 이후 오프라인으로 돈다.
+- `.[semantic]`은 E5(`sentence-transformers`+`torch`, 약 1GB)를 넣는다.
+- `.[pi]`는 `gpiozero`를 넣는다. Pi 5의 GPIO는 `lgpio` 드라이버가 필요하므로 위처럼 `python3-lgpio`를
+  apt로 설치한다(`rpi-lgpio` 패키지로 대체해도 된다).
+- `faster-whisper`는 CTranslate2 ARM64 휠로 CPU(int8)에서 돈다. 모델은 첫 실행 때 받아 두면 이후 오프라인이다.
 
 ## 3. 설정
 
-`config.toml`에서 세 줄만 바꾼다.
+`config.toml`에서 아래 값을 바꾼다. 랩탑 기본값(`whisper_cli`, `sapi`)은 파이에 그대로 쓰면 안 된다.
 
 ```toml
 [led]
@@ -51,13 +55,19 @@ rpi_pins = [17, 27, 22, 5, 6, 13, 19, 26, 21, 20, 16, 12, 25, 24, 23, 18]
 
 [audio]
 mic_backend = "sounddevice"
+transcriber = "faster_whisper"   # 파이에는 whisper-ko CLI가 없으므로 반드시 바꾼다
+whisper_model = "small"
 
 [speaker]
-backend = "espeak"          # sudo apt install espeak-ng
+backend = "espeak"               # sapi는 Windows 전용
+
+[ml]
+extractor = "e5"                 # torch 없이 가려면 "tfidf"
+model_dir = "../nuri-mvp/models"
 ```
 
-`[ml] model_dir`은 파이에서의 실제 경로로 맞춘다. USB 아두이노를 그대로 쓰는 구성이라면
-`[led] backend = "arduino"`만 두면 되고, 이때 핀 배선은 `data/floor1_leds.csv`를 그대로 쓴다.
+USB 아두이노를 그대로 쓰는 구성이라면 `[led] backend = "arduino"`만 두면 되고, 핀 배선은
+`data/floor1_leds.csv`를 그대로 쓴다.
 
 > GPIO를 쓸 때 `data/floor1_leds.csv`의 D2–D13/A0–A3는 **아두이노 핀 이름**이다. 파이에서는
 > 의미가 없으므로 `rpi_pins`(BCM 번호)가 기준이 된다. 배선표를 파이 기준으로 다시 적어 두는 것을 권한다.
