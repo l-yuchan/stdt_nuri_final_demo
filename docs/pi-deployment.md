@@ -16,6 +16,7 @@ ML·화면·판정 규칙은 손대지 않는다. 아래는 그 순서다.
 
 ```sh
 # 랩탑에서 (nuri-device와 nuri-mvp를 ~/nuri 아래에 나란히 둔다)
+ssh pi@raspberrypi "mkdir -p ~/nuri"            # rsync는 중간 디렉터리를 만들지 않는다
 rsync -a --exclude .venv --exclude .pio --exclude runs \
   nuri-device/ pi@raspberrypi:~/nuri/nuri-device/
 rsync -a --exclude .venv --exclude .pytest_cache --exclude .ruff_cache \
@@ -32,11 +33,18 @@ sudo apt update
 sudo apt install -y espeak-ng python3-lgpio   # TTS와 Pi 5 GPIO(lgpio) 백엔드
 
 cd ~/nuri/nuri-device
-uv venv --python 3.12 .venv
+# apt의 python3-lgpio는 시스템 파이썬에 깔린다. 격리된 venv에서는 보이지 않으므로
+# system site packages를 켜고, venv 파이썬으로 import가 되는지 반드시 확인한다.
+uv venv --python 3.12 --system-site-packages .venv
 uv pip install --python .venv/bin/python -e ".[semantic,pi]"
-# torch가 무거우면 E5를 포기하고:
-uv pip install --python .venv/bin/python -e ".[pi]"
+.venv/bin/python -c "import gpiozero, lgpio; print('gpio ok')"   # 실패하면 GPIO 경로는 못 쓴다
 ```
+
+`import lgpio`가 실패하면 다음 중 하나로 맞춘다.
+
+- `uv venv --system-site-packages`로 만든 venv인지 확인 (가장 흔한 원인)
+- `sudo apt install swig gcc` 후 `uv pip install --python .venv/bin/python lgpio`
+- `python3-lgpio` 대신 `sudo apt install python3-rpi-lgpio` (RPi.GPIO 호환 shim)
 
 - `.[semantic]`은 E5(`sentence-transformers`+`torch`, 약 1GB)를 넣는다.
 - `.[pi]`는 `gpiozero`를 넣는다. Pi 5의 GPIO는 `lgpio` 드라이버가 필요하므로 위처럼 `python3-lgpio`를
@@ -71,6 +79,10 @@ USB 아두이노를 그대로 쓰는 구성이라면 `[led] backend = "arduino"`
 
 > GPIO를 쓸 때 `data/floor1_leds.csv`의 D2–D13/A0–A3는 **아두이노 핀 이름**이다. 파이에서는
 > 의미가 없으므로 `rpi_pins`(BCM 번호)가 기준이 된다. 배선표를 파이 기준으로 다시 적어 두는 것을 권한다.
+
+설정 후 `.venv/bin/python -m nuri_device doctor`를 실행해 `"led": {"backend": "rpi_gpio"}`가 나오는지
+확인한다. 대신 `"라즈베리 GPIO를 열 수 없어 LED는 시뮬레이션 모드입니다"` 같은 note가 보이면 GPIO
+백엔드가 안 잡힌 것이다(대부분 lgpio import 실패).
 
 ## 4. 실행
 
