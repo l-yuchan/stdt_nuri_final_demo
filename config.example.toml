@@ -1,0 +1,38 @@
+# 복사해서 config.toml로 쓰세요. 값은 모두 선택 사항이며, 없는 키는 기본값을 쓴다.
+# 이 파일은 랩탑(마이크·스피커·아두이노) 기준이다. 라즈베리에서는 led/audio/speaker만 바꾼다.
+
+[led]
+backend = "arduino"        # arduino | rpi_gpio | mock
+serial_port = "auto"       # auto = Arduino VID(0x2341) 포트 찾기, 또는 "COM24"
+baudrate = 115200
+primary_state = 1          # 1위 추천: 켜기
+secondary_state = 2        # 2·3위 추천: 점멸
+# backend = "rpi_gpio" 일 때 쓸 BCM 핀 16개 (전시 1~16 순서)
+# rpi_pins = [17, 27, 22, 5, 6, 13, 19, 26, 21, 20, 16, 12, 25, 24, 23, 18]
+
+[audio]
+mic_backend = "sounddevice"   # sounddevice | none
+transcriber = "whisper_cli"    # whisper_cli | faster_whisper | none
+# whisper_cli: whisper-ko CLI를 별도 프로세스로 부른다(메모리 여유).
+# faster_whisper: 파이썬 내부 실행(E5와 같이 뜨면 RAM을 많이 쓴다).
+whisper_model = "small"
+whisper_cli = "whisper-ko"
+language = "ko"
+sample_rate = 16000
+max_seconds = 60
+# input_device = "Microphone Array"   # 생략하면 가상 장치를 건너뛰고 실제 마이크 선택
+
+[speaker]
+backend = "auto"           # auto | sapi | espeak | null
+enabled = true
+# output_device = "스피커"    # 생략하면 디스플레이 오디오·가상 장치를 건너뛰고 실제 스피커 선택
+
+[ml]
+extractor = "e5"           # e5 | tfidf
+model_dir = "../nuri-mvp/models"
+basis = "strength"         # strength | weakness
+link_top_k = 3
+
+[server]
+host = "127.0.0.1"
+port = 8770

@@ -1,0 +1,106 @@
+"""Arduino LED output over a serial line.
+
+The board speaks the laptop-side protocol in ``docs/led-protocol.md``; this
+class is the host half. It works unchanged on a Raspberry Pi over USB, and it
+is the only place that imports ``serial``.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import serial
+from serial.tools import list_ports
+
+from nuri_device.hardware.base import HardwareError
+
+READY_PREFIX = "READY"
+ACK_TIMEOUT_S = 2.0
+
+
+def find_arduino_port() -> str | None:
+    """Return the first Arduino-family serial port, or ``None``."""
+    for port in list_ports.comports():
+        if port.vid == 0x2341 or "Arduino" in (port.description or ""):
+            return port.device
+    return None
+
+
+class ArduinoLed:
+    """Drive the 16 map LEDs through the firmware in ``firmware/led_controller``."""
+
+    def __init__(self, connection: serial.Serial) -> None:
+        self._connection = connection
+        self._states: dict[int, int] = {}
+
+    @property
+    def name(self) -> str:
+        port = getattr(self._connection, "port", "sim")
+        return f"arduino:{port}"
+
+    @classmethod
+    def connect(
+        cls, port: str = "auto", baudrate: int = 115200, timeout: float = ACK_TIMEOUT_S
+    ) -> ArduinoLed:
+        """Open the port, wait for the board banner, and ping it."""
+        device = find_arduino_port() if port == "auto" else port
+        if not device:
+            message = "no Arduino serial port found"
+            raise HardwareError(message)
+        try:
+            connection = serial.Serial(
+                device, baudrate=baudrate, timeout=timeout, write_timeout=timeout
+            )
+        except serial.SerialException as error:
+            raise HardwareError(f"cannot open {device}: {error}") from error
+        # Uno resets when the port opens; give the bootloader time and drop its banner.
+        time.sleep(1.6)
+        connection.reset_input_buffer()
+        board = cls(connection)
+        reply = board._command("P")
+        if "PONG" not in reply:
+            connection.close()
+            raise HardwareError(f"{device} did not answer the ping: {reply!r}")
+        return board
+
+    def apply(self, states: dict[int, int]) -> None:
+        self._send("C")
+        for exhibit, state in sorted(states.items()):
+            if state:
+                self._send(f"S {int(exhibit)} {int(state)}")
+        self._states = {int(key): int(value) for key, value in states.items() if value}
+
+    def clear(self) -> None:
+        self._send("C")
+        self._states = {}
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "backend": self.name,
+            "states": {str(key): value for key, value in sorted(self._states.items())},
+        }
+
+    def close(self) -> None:
+        """Release the serial port."""
+        self._connection.close()
+
+    def _send(self, command: str) -> str:
+        reply = self._command(command)
+        if reply.startswith("ERR"):
+            raise HardwareError(f"board rejected {command!r}: {reply}")
+        return reply
+
+    def _command(self, command: str) -> str:
+        self._connection.write(f"{command}\n".encode("ascii"))
+        self._connection.flush()
+        deadline = time.monotonic() + ACK_TIMEOUT_S
+        while time.monotonic() < deadline:
+            raw = self._connection.readline()
+            if not raw:
+                continue
+            line = raw.decode("ascii", errors="replace").strip()
+            if line:
+                return line
+        message = f"no reply to {command!r} within {ACK_TIMEOUT_S}s"
+        raise HardwareError(message)
