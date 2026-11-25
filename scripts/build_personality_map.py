@@ -31,10 +31,10 @@ SUFFIX: dict[str, str] = {
 # Candidate exhibits per area, most characteristic first. An exhibit may serve
 # two areas; the first entry becomes the primary recommendation.
 POOLS: dict[str, tuple[int, ...]] = {
-    "사회관계": (10, 9, 14, 12),
+    "사회관계": (10, 9, 14, 16),
     "신체운동·건강": (13, 4, 1, 8),
-    "예술경험": (7, 3, 12, 1),
-    "의사소통": (11, 15, 10, 14),
+    "예술경험": (7, 3, 12, 2),
+    "의사소통": (11, 15, 12, 2),
     "자연탐구": (6, 5, 16, 2),
 }
 

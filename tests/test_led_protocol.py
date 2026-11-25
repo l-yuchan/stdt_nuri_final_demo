@@ -150,3 +150,34 @@ def test_expected_reply_echoes_the_command() -> None:
     assert ArduinoLed._expected_reply("P") == "PONG"
     assert ArduinoLed._expected_reply("C") == "OK C"
     assert ArduinoLed._expected_reply("S 12 2") == "OK S 12 2"
+
+
+def test_ping_accepts_the_versioned_pong() -> None:
+    led = ArduinoLed(FirmwareSim())
+    assert led._send("P") == "PONG led-controller 1f v1"
+
+
+class LostSetSim(FirmwareSim):
+    """Drops the first ``S 7 1`` write and leaves a near-miss ack behind."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lose = True
+
+    def write(self, data: bytes) -> int:
+        command = data.decode("ascii").strip()
+        if command == "S 7 1" and self.lose:
+            self.lose = False
+            self.received.append(command)
+            self._outbox.append("OK S 7 10")
+            return len(data)
+        return super().write(data)
+
+
+def test_a_near_miss_ack_does_not_acknowledge_a_dropped_set() -> None:
+    """``OK S 7 10`` must not stand in for ``OK S 7 1``."""
+    board = LostSetSim()
+    led = ArduinoLed(board)
+    led.apply({7: 1})
+    assert board.states[7] == 1
+    assert board.received.count("S 7 1") == 2  # the dropped one, then the resend

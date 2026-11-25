@@ -98,22 +98,33 @@ class ArduinoLed:
         last: Exception | None = None
         for _attempt in range(attempts):
             try:
-                reply = self._command(command, ("OK", "ERR"))
+                reply = self._command(command, ("OK", "ERR", "PONG"))
             except (HardwareError, serial.SerialException, OSError) as error:
                 last = error
                 continue
             if reply.startswith("ERR"):
                 raise HardwareError(f"board rejected {command!r}: {reply}")
-            if not reply.startswith(expected):
-                last = HardwareError(f"stale ack {reply!r} for {command!r}")
+            if not self._reply_matches(command, reply, expected):
+                last = HardwareError(f"unexpected ack {reply!r} for {command!r}")
                 continue
             return reply
         raise HardwareError(f"no matching ack for {command!r} after {attempts} attempts: {last}")
 
     @staticmethod
     def _expected_reply(command: str) -> str:
-        """The reply prefix the firmware echoes for ``command``."""
+        """The reply the firmware echoes for ``command``."""
         return "PONG" if command.strip() == "P" else f"OK {command.strip()}"
+
+    @staticmethod
+    def _reply_matches(command: str, reply: str, expected: str) -> bool:
+        """Compare the echo exactly for C/S so a near-miss cannot pass.
+
+        ``OK S 7 10`` must not acknowledge ``S 7 1``. Ping is the one command
+        whose reply carries a version suffix.
+        """
+        if command.strip() == "P":
+            return reply.startswith("PONG")
+        return reply == expected
 
     def _command(self, command: str, accept: tuple[str, ...] = ("OK", "ERR", "PONG", "Q")) -> str:
         """Write one line and return the first reply starting with an accepted prefix.

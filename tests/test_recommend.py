@@ -42,6 +42,18 @@ def test_every_type_points_at_real_exhibits() -> None:
         assert item.reason_weak
 
 
+def test_primary_exhibit_belongs_to_one_of_the_two_areas() -> None:
+    """The headline exhibit must make sense for the pair it is shown with."""
+    catalog = _catalog()
+    off = [
+        (item.key, catalog.exhibits[item.primary_exhibit].title)
+        for item in catalog.types.values()
+        if catalog.exhibits[item.primary_exhibit].area
+        not in (item.first_area, item.second_area)
+    ]
+    assert off == []
+
+
 def test_recommendation_follows_rank_order() -> None:
     catalog = _catalog()
     ranked = [

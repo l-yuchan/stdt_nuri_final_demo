@@ -30,25 +30,27 @@ rsync -a --exclude .venv --exclude .pytest_cache --exclude .ruff_cache \
 
 ```sh
 sudo apt update
-sudo apt install -y espeak-ng python3-lgpio   # TTS와 Pi 5 GPIO(lgpio) 백엔드
+sudo apt install -y espeak-ng swig gcc   # TTS, 그리고 lgpio를 소스로 빌드할 때 쓰는 도구
 
 cd ~/nuri/nuri-device
-# apt의 python3-lgpio는 시스템 파이썬에 깔린다. 격리된 venv에서는 보이지 않으므로
-# system site packages를 켜고, venv 파이썬으로 import가 되는지 반드시 확인한다.
-uv venv --python 3.12 --system-site-packages .venv
+uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ".[semantic,pi]"
+
+# GPIO 바인딩은 반드시 venv의 파이썬에 넣는다. apt의 python3-lgpio는 Bookworm의
+# CPython 3.11용이라 3.12 venv에서는 import되지 않는다(--system-site-packages로도 안 됨).
+uv pip install --python .venv/bin/python lgpio
 .venv/bin/python -c "import gpiozero, lgpio; print('gpio ok')"   # 실패하면 GPIO 경로는 못 쓴다
 ```
 
-`import lgpio`가 실패하면 다음 중 하나로 맞춘다.
+`import lgpio`가 실패하면 다음 순서로 맞춘다.
 
-- `uv venv --system-site-packages`로 만든 venv인지 확인 (가장 흔한 원인)
-- `sudo apt install swig gcc` 후 `uv pip install --python .venv/bin/python lgpio`
-- `python3-lgpio` 대신 `sudo apt install python3-rpi-lgpio` (RPi.GPIO 호환 shim)
+- `uv pip install --python .venv/bin/python lgpio`를 실제로 돌렸는지 확인 (apt 설치만으로는 부족)
+- 소스 빌드로 넘어갔다면 `sudo apt install swig gcc liblgpio-dev` 후 다시 설치
+- 그래도 안 되면 시스템 파이썬(3.11)에 맞춘다: `sudo apt install python3-lgpio` +
+  `uv venv --python 3.11 --system-site-packages .venv` (venv와 apt 확장의 CPython 버전이 같아야 한다)
 
 - `.[semantic]`은 E5(`sentence-transformers`+`torch`, 약 1GB)를 넣는다.
-- `.[pi]`는 `gpiozero`를 넣는다. Pi 5의 GPIO는 `lgpio` 드라이버가 필요하므로 위처럼 `python3-lgpio`를
-  apt로 설치한다(`rpi-lgpio` 패키지로 대체해도 된다).
+- `.[pi]`는 `gpiozero`를 넣는다. Pi 5의 GPIO는 별도의 `lgpio` 바인딩이 필요하므로 위처럼 venv에 넣는다.
 - `faster-whisper`는 CTranslate2 ARM64 휠로 CPU(int8)에서 돈다. 모델은 첫 실행 때 받아 두면 이후 오프라인이다.
 
 ## 3. 설정
@@ -135,6 +137,7 @@ Exec=chromium --kiosk --noerrdialogs --disable-infobars --app=http://127.0.0.1:8
 ## 6. 아직 검증하지 않은 것
 
 - Pi 실기에서의 GPIO 점등(이 세션에는 파이가 없다), 16핀 동시 구동 전류
+- `uv pip install lgpio`가 Bookworm arm64 / CPython 3.12에 그대로 설치되는지 (휠이 없으면 위의 소스 빌드 경로)
 - Pi에서의 E5·whisper 지연(랩탑 측정: E5 시작 약 20초, 세션 0.1초)
 - USB 마이크/스피커의 ALSA 장치 이름과 기본 장치 설정
 
