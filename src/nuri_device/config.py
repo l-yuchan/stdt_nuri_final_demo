@@ -20,7 +20,7 @@ CONFIG_ENV: Final[str] = "NURI_DEVICE_CONFIG"
 
 @dataclass(frozen=True, slots=True)
 class LedConfig:
-    """How the 1F map LEDs are driven."""
+    """LED output settings shared by the demo and the prototype."""
 
     backend: Literal["arduino", "rpi_gpio", "mock"] = "mock"
     serial_port: str = "auto"
@@ -28,6 +28,7 @@ class LedConfig:
     ack_timeout_s: float = 2.0
     primary_state: int = 1
     secondary_state: int = 2
+    demo_wiring: Path | None = None
     rpi_pins: tuple[int, ...] = (
         17,
         27,
@@ -156,11 +157,10 @@ def load_config(path: Path | None = None) -> AppConfig:
         return AppConfig()
     payload = tomllib.loads(candidate.read_text(encoding="utf-8"))
     root = PROJECT_ROOT
-    ml_values = dict(payload.get("ml", {}))
-    for key in ("model_dir",):
-        if key in ml_values:
-            ml_values[key] = (root / str(ml_values[key])).resolve()
-    payload["ml"] = ml_values
+    for section, key in (("led", "demo_wiring"), ("ml", "model_dir")):
+        values = payload.get(section)
+        if isinstance(values, dict) and key in values:
+            values[key] = (root / str(values[key])).resolve()
     return AppConfig(
         root=root,
         data_dir=root / "data",

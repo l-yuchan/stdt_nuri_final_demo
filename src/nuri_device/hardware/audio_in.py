@@ -7,19 +7,72 @@ CPU; ``whisper-ko`` wraps the same idea around the local whisper.cpp build.
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 import threading
 import wave
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from math import gcd
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nuri_device.hardware.base import HardwareError
 
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+
+@dataclass(slots=True)
+class CapturedAudio:
+    """PCM frames detached from a closed microphone stream."""
+
+    sample_rate: int
+    chunks: list[NDArray[np.int16]]
+
+    def has_speech(self) -> bool:
+        """Screen out quiet audio and brief clicks before asking Whisper."""
+        import numpy as np
+
+        # Require three 20 ms windows above ~-46 dBFS; std excludes DC offset.
+        window_size = max(1, self.sample_rate // 50)
+        window = None
+        filled = voiced = 0
+        for chunk in self.chunks:
+            while len(chunk):
+                if not filled and len(chunk) >= window_size:
+                    candidate, chunk = chunk[:window_size], chunk[window_size:]
+                else:
+                    if window is None:
+                        window = np.empty(window_size, dtype=np.int16)
+                    count = min(window_size - filled, len(chunk))
+                    window[filled : filled + count] = chunk[:count]
+                    filled += count
+                    chunk = chunk[count:]
+                    if filled != window_size:
+                        continue
+                    candidate, filled = window, 0
+                if candidate.std() >= 160:
+                    voiced += 1
+                    if voiced == 3:
+                        return True
+        return False
+
+    def write_wav(self, path: Path) -> None:
+        with wave.open(str(path), "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(self.sample_rate)
+            for chunk in self.chunks:
+                handle.writeframesraw(memoryview(chunk))
+
 
 class SoundDeviceMicrophone:
-    """Collect mono 16-bit frames until :meth:`stop` writes a WAV file."""
+    """Collect bounded mono 16-bit frames with an optional legacy WAV output."""
 
     def __init__(
         self,
@@ -34,7 +87,8 @@ class SoundDeviceMicrophone:
         self._max_seconds = max_seconds
         self._device_request = device
         self._device: str | int | None = None
-        self._frames: list[Any] = []
+        self._capture_rate = sample_rate
+        self._frames: list[NDArray[np.int16]] = []
         self._stream: Any = None
         self._lock = threading.Lock()
 
@@ -48,59 +102,93 @@ class SoundDeviceMicrophone:
             message = "recording already started"
             raise HardwareError(message)
         try:
-            import numpy as np
             import sounddevice
-        except ImportError as error:
-            raise HardwareError(f"sounddevice/numpy missing: {error}") from error
-        self._frames = []
-        self._np = np
-        self._device = _resolve_input_index(
-            sounddevice, _pick_input_device(sounddevice, self._device_request)
-        )
-
-        def callback(  # PortAudio hands over numpy arrays
-            indata: Any, _frames: int, _time: Any, status: Any  # noqa: ANN401
-        ) -> None:
-            del status
-            with self._lock:
-                if len(self._frames) * 1024 <= self._max_seconds * self._sample_rate:
-                    self._frames.append(indata.copy())
-
+        except (ImportError, OSError) as error:
+            raise HardwareError(f"sounddevice unavailable: {error}") from error
         try:
-            self._stream = sounddevice.InputStream(
-                samplerate=self._sample_rate,
+            self._device, self._capture_rate = _input_settings(
+                sounddevice, self._device_request, self._sample_rate
+            )
+        except sounddevice.PortAudioError as error:
+            raise HardwareError(f"cannot select microphone: {error}") from error
+        chunks: list[NDArray[np.int16]] = []
+        self._frames = chunks
+        frame_limit = int(self._max_seconds * self._capture_rate)
+        frame_count = 0
+
+        def callback(  # PortAudio hands over NumPy arrays
+            indata: NDArray[np.int16],
+            frames: int,
+            _time: object,
+            _status: object,
+        ) -> None:
+            nonlocal frame_count
+            with self._lock:
+                count = min(frames, frame_limit - frame_count)
+                if count > 0 and self._frames is chunks:
+                    chunks.append(indata[:count, 0].copy())
+                    frame_count += count
+
+        stream = None
+        try:
+            stream = sounddevice.InputStream(
+                samplerate=self._capture_rate,
                 channels=1,
                 dtype="int16",
                 device=self._device,
                 callback=callback,
             )
-            self._stream.start()
+            stream.start()
         except Exception as error:  # PortAudio raises its own error types
-            self._stream = None
+            with self._lock:
+                self._frames = []
+                chunks.clear()
+            if stream is not None:
+                with suppress(Exception):
+                    stream.close()
             raise HardwareError(f"cannot open microphone: {error}") from error
+        self._stream = stream
+
+    def _finish(self, *, keep_audio: bool) -> list[NDArray[np.int16]]:
+        stream, self._stream = self._stream, None
+        if stream is None:
+            raise HardwareError("recording was not started")
+        with self._lock:
+            chunks, self._frames = self._frames, []
+        if not keep_audio:
+            chunks.clear()
+        try:
+            try:
+                if keep_audio:
+                    stream.stop()
+                else:
+                    stream.abort()
+            finally:
+                stream.close()
+        except Exception as error:  # PortAudio raises its own error types
+            chunks.clear()
+            raise HardwareError(f"cannot close microphone: {error}") from error
+        return chunks
+
+    def stop_capture(self) -> CapturedAudio:
+        """Close the microphone and return PCM data, without writing to disk."""
+        return CapturedAudio(self._capture_rate, self._finish(keep_audio=True))
+
+    def cancel(self) -> None:
+        """Close the microphone and discard any pending audio."""
+        if self._stream is not None:
+            self._finish(keep_audio=False)
 
     def stop(self) -> Path:
-        if self._stream is None:
-            message = "recording was not started"
-            raise HardwareError(message)
-        self._stream.stop()
-        self._stream.close()
-        self._stream = None
-        with self._lock:
-            chunks = list(self._frames)
-            self._frames = []
-        if not chunks:
+        audio = self.stop_capture()
+        if not audio.chunks:
             message = "microphone captured no audio"
             raise HardwareError(message)
-        samples = self._np.concatenate(chunks, axis=0)
+        # The prototype keeps its original WAV output in the runs directory.
         self._output_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S")
         path = self._output_dir / f"speech-{stamp}.wav"
-        with wave.open(str(path), "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(self._sample_rate)
-            handle.writeframes(samples.tobytes())
+        audio.write_wav(path)
         return path
 
 
@@ -146,6 +234,8 @@ class FasterWhisperTranscriber:
 class WhisperCliTranscriber:
     """Transcribe by shelling out to a whisper.cpp wrapper such as ``whisper-ko``."""
 
+    _TIMEOUT_SECONDS = 90
+
     def __init__(self, command: str = "whisper-ko") -> None:
         self._command = command
 
@@ -159,70 +249,85 @@ class WhisperCliTranscriber:
             # .cmd wrappers are not executables; cmd.exe has to resolve them.
             args = ["cmd", "/c", *args]
         try:
-            result = subprocess.run(  # noqa: S603
+            with subprocess.Popen(  # noqa: S603
                 args,
-                capture_output=True,
-                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-            )
+                start_new_session=sys.platform != "win32",
+            ) as process:
+                try:
+                    stdout, stderr = process.communicate(timeout=self._TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired as error:
+                    _kill_transcription(process)
+                    raise HardwareError(f"{self._command} timed out") from error
         except FileNotFoundError as error:
             raise HardwareError(f"{self._command} not found: {error}") from error
-        text = " ".join(result.stdout.split())
-        if result.returncode != 0 or not text:
-            message = f"{self._command} failed ({result.returncode}): {result.stderr[-300:]}"
+        text = " ".join(stdout.split())
+        if process.returncode != 0 or not text:
+            message = f"{self._command} failed ({process.returncode}): {stderr[-300:]}"
             raise HardwareError(message)
         return text
+
+
+def _kill_transcription(process: subprocess.Popen[str]) -> None:
+    if sys.platform != "win32":
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        return
+
+    # Killing cmd.exe alone leaves its whisper.exe child (and its open pipes/WAV).
+    taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+    try:
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(  # noqa: S603
+                [str(taskkill), "/F", "/T", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+    finally:
+        process.kill()
 
 
 VIRTUAL_MIC_HINTS = ("voicemeeter", "virtual", "vb-audio", "매퍼", "mapper")
 REAL_MIC_HINTS = ("microphone", "마이크")
 
 
-def _pick_input_device(sounddevice: Any, requested: str | int | None) -> str | int | None:  # noqa: ANN401
-    """Resolve the capture device.
-
-    Returns a device *name*, not an index: PortAudio re-enumerates host APIs
-    between queries, so index 9 in one listing is a different endpoint in the
-    next. An explicit request always wins; otherwise prefer a real microphone
-    and skip virtual cables (Voicemeeter) and mapper devices.
-    """
+def _input_settings(
+    sounddevice: Any,  # noqa: ANN401
+    requested: str | int | None,
+    sample_rate: int,
+) -> tuple[str | int, int]:
+    """Prefer a physical mic and WASAPI shared mode over legacy Windows capture."""
+    host_apis = sounddevice.query_hostapis()
     if requested is not None:
-        return requested
-    try:
-        devices = sounddevice.query_devices()
-    except Exception:
-        return None
-    candidates: list[tuple[str, str]] = []
-    for device in devices:
-        if device["max_input_channels"] < 1:
-            continue
-        name = str(device["name"])
-        lowered = name.lower()
-        if any(hint in lowered for hint in VIRTUAL_MIC_HINTS):
-            continue
-        candidates.append((name, lowered))
-    for name, lowered in candidates:
-        if any(hint in lowered for hint in REAL_MIC_HINTS):
-            return name
-    return candidates[0][0] if candidates else None
-
-
-def _resolve_input_index(sounddevice: Any, target: Any) -> Any:  # noqa: ANN401
-    """Turn an input device name into a current index (see audio_out)."""
-    if not isinstance(target, str):
-        return target
-    try:
-        devices = sounddevice.query_devices()
-    except Exception:
-        return target
-    for index, device in enumerate(devices):
-        if device["max_input_channels"] < 1:
-            continue
-        if str(device["name"]) == target:
-            return index
-    return target
+        selected = requested
+        device = sounddevice.query_devices(selected, kind="input")
+    else:
+        selected = -1
+        best = (-1, -1)
+        for index, candidate in enumerate(sounddevice.query_devices()):
+            if not candidate["max_input_channels"]:
+                continue
+            name = candidate["name"].lower()
+            if any(hint in name for hint in VIRTUAL_MIC_HINTS):
+                continue
+            rank = (
+                any(hint in name for hint in REAL_MIC_HINTS),
+                host_apis[candidate["hostapi"]]["name"] == "Windows WASAPI",
+            )
+            if rank > best:
+                selected, device, best = index, candidate, rank
+        if selected == -1:
+            raise HardwareError("no physical microphone found")
+    # Shared WASAPI rejects non-mixer rates on some Windows devices.
+    if host_apis[device["hostapi"]]["name"] == "Windows WASAPI":
+        sample_rate = int(device["default_samplerate"])
+    return selected, sample_rate
 
 
 class NullTranscriber:
@@ -239,13 +344,7 @@ class NullTranscriber:
 
 
 def _read_pcm16(wav_path: Path) -> Any:  # noqa: ANN401 - numpy array or None
-    """Decode our own 16 kHz mono PCM16 WAV in-process.
-
-    faster-whisper would otherwise hand the file to PyAV, whose ``av.open``
-    keyword arguments moved between PyAV majors; the recorder always writes
-    this exact format, so reading it with the stdlib is both faster and one
-    less version to pin. Other formats fall back to the file path.
-    """
+    """Decode mono PCM16 locally and resample it to Whisper's 16 kHz input."""
     try:
         import numpy as np
     except ImportError:
@@ -253,10 +352,15 @@ def _read_pcm16(wav_path: Path) -> Any:  # noqa: ANN401 - numpy array or None
     with wave.open(str(wav_path), "rb") as handle:
         if handle.getnchannels() != 1 or handle.getsampwidth() != 2:
             return None
-        if handle.getframerate() != 16000:
-            return None
+        rate = handle.getframerate()
         frames = handle.readframes(handle.getnframes())
     if not frames:
         return None
     samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
-    return samples / 32768.0
+    samples *= np.float32(1 / 32768)
+    if rate == 16000:
+        return samples
+    from scipy.signal import resample_poly
+
+    divisor = gcd(rate, 16000)
+    return resample_poly(samples, 16000 // divisor, rate // divisor)

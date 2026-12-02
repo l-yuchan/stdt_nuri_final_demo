@@ -1,29 +1,30 @@
 # 아키텍처 — 하드웨어 경계와 교체 지점
 
-이 앱의 목적은 하나다. 부모의 말을 듣고, 아이의 누리 영역 성향을 읽고, 1F 지도에 불을 켠다.
-그 목적을 유지한 채 장치만 바꿀 수 있도록, 하드웨어를 만지는 코드는 `src/nuri_device/hardware/`
-안에만 둔다.
+먼저 현재 면담 데모의 운영 모드를 설명하고, 이어서 **기존 단일 입력 프로토타입**의 하드웨어 경계를 정리한다. 면담·확정 상상이·인쇄·QR 재표시의 전체 맥락은 [프로젝트 방향](../../docs/project-direction.md)을 본다.
 
-## 흐름
+## 면담 데모 운영 모드
+
+기본 환경은 `uv sync --locked`로 설치하며 `voice` 없이 키보드로 진행할 수 있다. 녹음이 꺼져 있으면 질문 화면에 마이크 조작이 나오지 않는다. 마이크와 STT를 켜거나 음성 루프를 사용하기 전에는 `uv sync --locked --extra voice`로 설치하고, 선택한 STT의 [로컬 모델과 실행 환경](../README.md#음성-입력-준비)을 준비한다.
+
+답변은 질문 순서대로 모아 `nuri-mvp`에 한 번 전달한다. `server/demo.py`가 영역 1·2위로 **확정 상상이**를 선택한 뒤, 별도의 임시 추천표에서 활동을 고른다. 화면과 영수증은 같은 결과를 사용하고, QR 다시 보기는 저장된 결과를 불러오므로 모델을 다시 호출하지 않는다. [데이터 목록](../data/README.md) 참조.
+
+지도는 기본적으로 소프트웨어로 표시하며 이 모드에는 운영자 USB 패널이 없다. `[led] backend = "arduino"`에서는 `hardware/led_map.py`가 등록된 활동 배선을 A–D 슬롯으로 나눈다. 일부 보드가 응답하지 않아도 화면 결과를 유지하며 해당 보드 상태를 미확인 또는 미연결로 표시한다. [원본 배선표와 앱 입력의 차이](../data/README.md#실물-지도-배선)를 참고한다.
+
+## 기존 프로토타입 흐름
 
 ```
-[마이크] sounddevice ─▶ WAV ─▶ faster-whisper ─▶ 설명 텍스트
-                                                   │
-                     ┌─────────────────────────────┴─────────────────────────────┐
-                     ▼                                                           ▼
-      Extractor (nuri-share 방식)                                    Scorer (nuri-mvp)
-      문장 → 지표 정의 59개 중 후보 3개                              장문 → 5개 영역 확률
-                     └─────────────────────────────┬─────────────────────────────┘
-                                                   ▼
-                              TypeMapper: 1순위·2순위 영역 → 20종 성격유형
-                                                   ▼
-                              ExhibitMapper: 유형 → 추천 전시 1 + 함께 2
-                                  ├── Display: 웹 UI의 1F 지도(SVG)
-                                  ├── LedOutput: 지도 LED (1 = 점등, 2 = 점멸)
-                                  └── Speaker: 결과 한 문장 TTS
-                                                   ▼
-                              runs/sessions.jsonl (입력·판정·출력·지연 기록)
+[마이크] sounddevice → WAV → 설정된 한국어 STT → 설명 텍스트
+    ├→ Extractor: 문장 → 지표 후보 → 화면·로그용 evidence
+    └→ Scorer (nuri-mvp): 설명 → 5개 영역 순위
+           → TypeMapper: 1·2위 → 임시 유형
+           → ExhibitMapper: 유형 → 추천 전시 1 + 함께 2
+               ├→ Display: 웹 UI의 1F 지도
+               ├→ LedOutput: 실제 출력 명령 또는 mock
+               └→ Speaker: 결과 한 문장 TTS
+    분석 및 출력 정보 → runs/sessions.jsonl
 ```
+
+아래 계층·장애 처리·로그·검증 기록은 기존 단일 입력 프로토타입 기준이다.
 
 ## 계층
 
@@ -36,14 +37,12 @@
 | 표면 | `server/` | HTTP, 정적 파일 | 하드웨어 |
 
 `pipeline.py`는 `LedOutput`, `Microphone`, `Transcriber`, `Speaker` 프로토콜만 본다.
-`import serial`은 `hardware/led_arduino.py`에만, `import sounddevice`는 `hardware/audio_in.py`에만 있다.
+`pyserial`은 Arduino LED 어댑터와 USB 포트 설정 라우터에서 사용하므로 기본 의존성이다. `sounddevice`는 `voice` 추가 의존성으로, 마이크 수집과 Windows WAV 재생 경로에서 불러온다.
 
 ## 왜 이렇게 나눴나
 
-- **지금**: 아두이노 우노(USB 시리얼), 랩탑 마이크·스피커·브라우저.
-- **나중**: 라즈베리 파이 5에서 GPIO 직결 LED, 같은 마이크/스피커 API, 크로미움 키오스크.
-- 바뀌는 것은 `config.toml`의 세 줄(`[led] backend`, `[speaker] backend`, `[audio] mic_backend`)과
-  새 구현 클래스 하나다. 파이프라인·화면·ML은 그대로 둔다.
+- 랩탑이 추론을 담당하고 아두이노 우노는 USB 시리얼로 지도 LED를 제어한다.
+- Raspberry Pi 5 이식은 선택 사항이다. 별도 추론 보드는 최종 요구가 아니다.
 
 ## 실패를 다루는 방식
 
@@ -68,10 +67,9 @@
 | `timings_ms` | 추출·점수·LED·발화·전체 |
 | `notes` | 대체된 하드웨어와 실패 이유 |
 
-이 파일이 ACDT의 `Measure` 증거다. 같은 입력을 비ML 규칙과 비교하려면 이 로그에 기준선 필드를
-추가하면 되고, 파이프라인 구조는 바꾸지 않아도 된다.
+이 로그는 기존 프로토타입의 실행 기록이며, 현재 같은 입력에 대한 비ML 기준선 출력이나 전사 지연을 포함하지 않는다. 또한 전사문을 그대로 남기므로 참여자 자료를 받기 전 승인 범위에 맞는 수집·로그 정책을 적용한다. [파일럿 계획](../../docs/pilot-interview.md#3-기록과-라벨링) 참조.
 
-## 검증 상태
+## 기존 프로토타입 검증 기록
 
 | 항목 | 상태 |
 |---|---|

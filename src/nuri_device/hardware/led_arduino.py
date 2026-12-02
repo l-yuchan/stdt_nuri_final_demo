@@ -8,6 +8,7 @@ is the only place that imports ``serial``.
 from __future__ import annotations
 
 import time
+from contextlib import suppress
 from typing import Any
 
 import serial
@@ -18,6 +19,11 @@ from nuri_device.hardware.base import HardwareError
 READY_PREFIX = "READY"
 ACK_TIMEOUT_S = 2.0
 SEND_ATTEMPTS = 3
+_DEMO_CHANNELS = range(2, 20)
+
+
+class BoardIdentityMismatch(HardwareError):
+    """A serial device answered but did not identify as the expected board."""
 
 
 def find_arduino_port() -> str | None:
@@ -29,10 +35,18 @@ def find_arduino_port() -> str | None:
 
 
 class ArduinoLed:
-    """Drive the 16 map LEDs through the firmware in ``firmware/led_controller``."""
+    """Drive one LED controller over its serial line protocol."""
 
-    def __init__(self, connection: serial.Serial) -> None:
+    def __init__(
+        self,
+        connection: serial.Serial,
+        *,
+        timeout: float = ACK_TIMEOUT_S,
+        attempts: int = SEND_ATTEMPTS,
+    ) -> None:
         self._connection = connection
+        self._timeout = timeout
+        self._attempts = attempts
         self._states: dict[int, int] = {}
 
     @property
@@ -42,9 +56,14 @@ class ArduinoLed:
 
     @classmethod
     def connect(
-        cls, port: str = "auto", baudrate: int = 115200, timeout: float = ACK_TIMEOUT_S
+        cls,
+        port: str = "auto",
+        baudrate: int = 115200,
+        timeout: float = ACK_TIMEOUT_S,
+        *,
+        expected_slot: str | None = None,
     ) -> ArduinoLed:
-        """Open the port, wait for the board banner, and ping it."""
+        """Open and verify the prototype v1 board or an explicitly assigned v2 slot."""
         device = find_arduino_port() if port == "auto" else port
         if not device:
             message = "no Arduino serial port found"
@@ -53,28 +72,67 @@ class ArduinoLed:
             connection = serial.Serial(
                 device, baudrate=baudrate, timeout=timeout, write_timeout=timeout
             )
-        except serial.SerialException as error:
+        except OSError as error:
             raise HardwareError(f"cannot open {device}: {error}") from error
-        # Uno resets when the port opens; give the bootloader time and drop its banner.
-        time.sleep(1.6)
-        connection.reset_input_buffer()
-        board = cls(connection)
-        reply = board._command("P")
-        if "PONG" not in reply:
-            connection.close()
-            raise HardwareError(f"{device} did not answer the ping: {reply!r}")
+        # Let the Uno bootloader finish after opening the port resets the board.
+        # The map backs off a failed board instead of retrying inline and delaying the others.
+        attempts = SEND_ATTEMPTS if expected_slot is None else 1
+        board = cls(connection, timeout=timeout, attempts=attempts)
+        expected = (
+            "PONG led-controller 1f v1"
+            if expected_slot is None
+            else f"PONG led-controller {expected_slot} v2"
+        )
+        try:
+            time.sleep(1.6)
+            connection.reset_input_buffer()
+            reply = board._command("P", ("ERR", "PONG"))
+            if reply.startswith("ERR"):
+                raise HardwareError(f"{device} rejected the ping: {reply!r}")
+            if reply != expected:
+                raise BoardIdentityMismatch(f"{device}: expected {expected!r}, got {reply!r}")
+        except (HardwareError, OSError) as error:
+            with suppress(HardwareError):
+                board.close()
+            if isinstance(error, OSError):
+                raise HardwareError(f"cannot initialize {device}: {error}") from error
+            raise
         return board
 
     def apply(self, states: dict[int, int]) -> None:
-        self._send("C")
-        for exhibit, state in sorted(states.items()):
+        self.clear()
+        for channel, state in sorted(states.items()):
             if state:
-                self._send(f"S {int(exhibit)} {int(state)}")
-        self._states = {int(key): int(value) for key, value in states.items() if value}
+                self.set_channel(int(channel), int(state))
 
     def clear(self) -> None:
         self._send("C")
         self._states = {}
+
+    def set_channel(self, channel: int, state: int) -> None:
+        """Set one firmware channel (exhibit in v1, physical pin in v2)."""
+        self._send(f"S {channel} {state}")
+        if state:
+            self._states[channel] = state
+        else:
+            self._states.pop(channel, None)
+
+    def read_channels(self) -> dict[int, int]:
+        """Read v2 output modes, requiring every channel whether active or not."""
+        reply = self._command("Q", ("Q", "ERR"))
+        fields = reply.split()
+        received: dict[int, int] = {}
+        try:
+            if fields[0] != "Q" or len(fields) != len(_DEMO_CHANNELS) + 1:
+                raise ValueError
+            for field in fields[1:]:
+                pin, state = map(int, field.split(":"))
+                if pin not in _DEMO_CHANNELS or state not in (0, 1, 2) or pin in received:
+                    raise ValueError
+                received[pin] = state
+        except ValueError as error:
+            raise HardwareError(f"invalid v2 Q response: {reply!r}") from error
+        return {pin: state for pin, state in received.items() if state}
 
     def status(self) -> dict[str, Any]:
         return {
@@ -84,9 +142,12 @@ class ArduinoLed:
 
     def close(self) -> None:
         """Release the serial port."""
-        self._connection.close()
+        try:
+            self._connection.close()
+        except OSError as error:
+            raise HardwareError(f"serial close failed: {error}") from error
 
-    def _send(self, command: str, attempts: int = SEND_ATTEMPTS) -> str:
+    def _send(self, command: str) -> str:
         """Send a command and require the ack that echoes *this* command.
 
         The board answers ``OK <command>``. A reply for another command (a
@@ -96,10 +157,10 @@ class ArduinoLed:
         """
         expected = self._expected_reply(command)
         last: Exception | None = None
-        for _attempt in range(attempts):
+        for _attempt in range(self._attempts):
             try:
                 reply = self._command(command, ("OK", "ERR", "PONG"))
-            except (HardwareError, serial.SerialException, OSError) as error:
+            except HardwareError as error:
                 last = error
                 continue
             if reply.startswith("ERR"):
@@ -108,7 +169,9 @@ class ArduinoLed:
                 last = HardwareError(f"unexpected ack {reply!r} for {command!r}")
                 continue
             return reply
-        raise HardwareError(f"no matching ack for {command!r} after {attempts} attempts: {last}")
+        raise HardwareError(
+            f"no matching ack for {command!r} after {self._attempts} attempts: {last}"
+        )
 
     @staticmethod
     def _expected_reply(command: str) -> str:
@@ -135,18 +198,18 @@ class ArduinoLed:
         try:
             self._connection.write(f"{command}\n".encode("ascii"))
             self._connection.flush()
-        except (serial.SerialException, OSError) as error:
+        except OSError as error:
             raise HardwareError(f"serial write failed: {error}") from error
-        deadline = time.monotonic() + ACK_TIMEOUT_S
+        deadline = time.monotonic() + self._timeout
         while time.monotonic() < deadline:
             try:
                 raw = self._connection.readline()
-            except (serial.SerialException, OSError) as error:
+            except OSError as error:
                 raise HardwareError(f"serial read failed: {error}") from error
             if not raw:
                 continue
-            line = raw.decode("ascii", errors="replace").strip()
+            line = raw.decode("ascii", errors="replace").rstrip("\r\n")
             if line.startswith(accept):
                 return line
-        message = f"no accepted reply to {command!r} within {ACK_TIMEOUT_S}s"
+        message = f"no accepted reply to {command!r} within {self._timeout}s"
         raise HardwareError(message)

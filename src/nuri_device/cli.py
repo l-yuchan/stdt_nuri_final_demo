@@ -36,12 +36,17 @@ def _analyze(args: argparse.Namespace) -> int:
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from nuri_device.server.app import create_app
-
     config = load_config()
     host = args.host or config.server.host
     port = args.port or config.server.port
-    app = create_app(config)
+    if args.prototype:
+        from nuri_device.server.app import create_app
+
+        app = create_app(config)
+    else:
+        from nuri_device.server.demo import create_demo_app
+
+        app = create_demo_app(config)
     print(f"누리 가이드: http://{host}:{port}/")
     uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
@@ -104,6 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     serve = sub.add_parser("serve", help="키오스크 웹 서버를 띄운다")
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
+    serve.add_argument("--prototype", action="store_true", help="기존 단일 입력 프로토타입")
     serve.set_defaults(func=_serve)
 
     led = sub.add_parser("led", help="LED를 직접 켜고 끈다")

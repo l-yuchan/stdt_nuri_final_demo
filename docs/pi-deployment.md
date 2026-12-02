@@ -1,7 +1,6 @@
 # 라즈베리 파이 5로 옮기기
 
-이 저장소는 지금 랩탑에서 돈다. 파이로 옮길 때 바뀌는 것은 **하드웨어 구현과 설정**뿐이고,
-ML·화면·판정 규칙은 손대지 않는다. 아래는 그 순서다.
+> **선택 배포 참고.** 아래 절차는 기존 단일 입력 프로토타입(`serve --prototype`)용이며 Pi 실기에서는 검증되지 않았다. 현재 면담 데모는 랩탑을 기준으로 하며, 4대 Arduino는 [실물 지도 연결](../README.md#실물-지도-연결) 절차를 따른다.
 
 ## 0. 준비물
 
@@ -30,11 +29,11 @@ rsync -a --exclude .venv --exclude .pytest_cache --exclude .ruff_cache \
 
 ```sh
 sudo apt update
-sudo apt install -y espeak-ng swig gcc   # TTS, 그리고 lgpio를 소스로 빌드할 때 쓰는 도구
+sudo apt install -y espeak-ng libportaudio2 swig gcc  # TTS, 마이크, lgpio 소스 빌드 도구
 
 cd ~/nuri/nuri-device
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[semantic,pi]"
+uv pip install --python .venv/bin/python -e ".[semantic,pi,voice]"
 
 # GPIO 바인딩은 반드시 venv의 파이썬에 넣는다. apt의 python3-lgpio는 Bookworm의
 # CPython 3.11용이라 3.12 venv에서는 import되지 않는다(--system-site-packages로도 안 됨).
@@ -51,11 +50,11 @@ uv pip install --python .venv/bin/python lgpio
 
 - `.[semantic]`은 E5(`sentence-transformers`+`torch`, 약 1GB)를 넣는다.
 - `.[pi]`는 `gpiozero`를 넣는다. Pi 5의 GPIO는 별도의 `lgpio` 바인딩이 필요하므로 위처럼 venv에 넣는다.
-- `faster-whisper`는 CTranslate2 ARM64 휠로 CPU(int8)에서 돈다. 모델은 첫 실행 때 받아 두면 이후 오프라인이다.
+- `.[voice]`는 마이크·PCM 리샘플링·STT에 필요한 파이썬 패키지를 넣는다. `faster-whisper`의 모델 가중치는 별도이므로 미리 준비하고 `[audio] whisper_model`에 로컬 모델 디렉터리 경로를 지정한다.
 
 ## 3. 설정
 
-`config.toml`에서 아래 값을 바꾼다. 랩탑 기본값(`whisper_cli`, `sapi`)은 파이에 그대로 쓰면 안 된다.
+`config.toml`에서 기존 프로토타입의 하드웨어를 아래와 같이 설정한다. 모델 경로와 핀은 실제 설치에 맞춘다.
 
 ```toml
 [led]
@@ -65,8 +64,8 @@ rpi_pins = [17, 27, 22, 5, 6, 13, 19, 26, 21, 20, 16, 12, 25, 24, 23, 18]
 
 [audio]
 mic_backend = "sounddevice"
-transcriber = "faster_whisper"   # 파이에는 whisper-ko CLI가 없으므로 반드시 바꾼다
-whisper_model = "small"
+transcriber = "faster_whisper"
+whisper_model = "/home/pi/nuri/whisper-model"  # 미리 준비한 모델 디렉터리 예시
 
 [speaker]
 backend = "espeak"               # sapi는 Windows 전용
@@ -76,8 +75,8 @@ extractor = "e5"                 # torch 없이 가려면 "tfidf"
 model_dir = "../nuri-mvp/models"
 ```
 
-USB 아두이노를 그대로 쓰는 구성이라면 `[led] backend = "arduino"`만 두면 되고, 핀 배선은
-`data/floor1_leds.csv`를 그대로 쓴다.
+기존 단일 보드 프로토타입에서 USB 아두이노를 유지하면 `[led] backend = "arduino"`와
+`data/floor1_leds.csv`를 쓴다. 기본 면담 데모의 A–D 보드에는 [실물 지도 연결](../README.md#실물-지도-연결) 절차를 따른다.
 
 > GPIO를 쓸 때 `data/floor1_leds.csv`의 D2–D13/A0–A3는 **아두이노 핀 이름**이다. 파이에서는
 > 의미가 없으므로 `rpi_pins`(BCM 번호)가 기준이 된다. 배선표를 파이 기준으로 다시 적어 두는 것을 권한다.
@@ -90,7 +89,7 @@ USB 아두이노를 그대로 쓰는 구성이라면 `[led] backend = "arduino"`
 
 ```sh
 .venv/bin/python -m nuri_device doctor     # 백엔드·지표 수 확인
-.venv/bin/python -m nuri_device serve      # http://127.0.0.1:8770
+.venv/bin/python -m nuri_device serve --prototype   # http://127.0.0.1:8770
 ```
 
 ### 부팅 시 자동 실행 (systemd)
@@ -105,7 +104,7 @@ After=network.target sound.target
 [Service]
 User=pi
 WorkingDirectory=/home/pi/nuri/nuri-device
-ExecStart=/home/pi/nuri/nuri-device/.venv/bin/python -m nuri_device serve
+ExecStart=/home/pi/nuri/nuri-device/.venv/bin/python -m nuri_device serve --prototype
 Restart=on-failure
 
 [Install]
@@ -141,5 +140,4 @@ Exec=chromium --kiosk --noerrdialogs --disable-infobars --app=http://127.0.0.1:8
 - Pi에서의 E5·whisper 지연(랩탑 측정: E5 시작 약 20초, 세션 0.1초)
 - USB 마이크/스피커의 ALSA 장치 이름과 기본 장치 설정
 
-랩탑에서 검증한 것만 신뢰하고, 파이에서 `doctor` → `led --exhibit 7 --state 1` → `serve` 순서로
-하나씩 확인하는 것을 권한다.
+파이에서 기존 프로토타입을 검수할 때는 `doctor` → `led --exhibit 7 --state 1` → `serve --prototype` 순서로 확인한다.

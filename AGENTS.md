@@ -35,4 +35,4 @@ pio run -d firmware/led_controller                       # 펌웨어 빌드
 ## 임시 데이터
 
 `data/personality_exhibits.json`, `data/floor1_layout.json`, `exhibits.json`의 영역 태그·소개는
-프로토타입용 임시 값이다. 공식 값이 정해지면 JSON만 교체한다. 전시 제목과 번호는 실데이터다.
+프로토타입용 임시 값이다. 팀이 확정한 상상이 표는 전체 작업 폴더의 `docs/project-direction.md`를 따른다. 캐릭터 매핑을 갱신할 때는 `scripts/build_personality_map.py`와 생성 JSON을 함께 변경한다. 전시 제목과 번호는 실데이터이고 활동 배정은 별도다.

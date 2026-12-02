@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f3eb">
+  <title>누리 가이드 | 상상이 만나기</title>
+  <link rel="stylesheet" href="/static/demo.css">
+  <link rel="stylesheet" href="/static/demo_receipt.css">
+  <script src="/static/vendor/jsQR.js" defer></script>
+  <script src="/static/demo_qr.js" defer></script>
+  <script src="/static/demo_receipt.js" defer></script>
+  <script src="/static/demo.js" defer></script>
+</head>
+<body>
+  <div class="kiosk">
+    <header class="masthead">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span> 누리 가이드</div>
+      <span id="mode-label" class="mode-label">면담 데모</span>
+    </header>
+
+    <main>
+      <section id="start-screen" class="welcome card" aria-labelledby="start-title">
+        <div class="welcome-copy">
+          <p class="eyebrow">보호자 회고 면담</p>
+          <h1 id="start-title" tabindex="-1">오늘의 상상이를<br>만나 볼까요?</h1>
+          <p id="interview-intro" class="lead" role="status">면담 질문을 불러오는 중입니다.</p>
+          <p id="interview-start-status" class="feedback" role="status"></p>
+          <p id="led-reset-status" class="feedback led-status" role="status"></p>
+          <div class="actions">
+            <button id="start-interview" class="button button-primary" type="button"
+              aria-describedby="interview-start-status" disabled>면담 시작</button>
+            <button id="scan-ticket" class="button button-secondary" type="button"
+              aria-describedby="scan-status">QR 다시 보기</button>
+            <button id="retry-catalog" class="button button-secondary" type="button" hidden>다시 불러오기</button>
+            <button id="retry-led-reset" class="button button-secondary" type="button" hidden>안내도 초기화 다시 시도</button>
+          </div>
+          <input id="ticket-image" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          <p id="scan-status" class="feedback" role="status"></p>
+        </div>
+        <aside class="welcome-note" aria-label="면담 안내">
+          <p class="eyebrow">면담 안내</p>
+          <dl>
+            <div><dt>질문 수</dt><dd id="question-count">–</dd></div>
+            <div><dt>답변 방식</dt><dd id="answer-method">키보드로 입력</dd></div>
+            <div><dt>기억나지 않는 질문</dt><dd>건너뛸 수 있어요</dd></div>
+          </dl>
+        </aside>
+      </section>
+
+      <section id="question-screen" class="question card" aria-labelledby="question-title" hidden>
+        <div class="question-meta">
+          <p id="question-progress-label" class="eyebrow"></p>
+          <progress id="question-progress" aria-labelledby="question-progress-label"></progress>
+        </div>
+        <h1 id="question-title"></h1>
+        <p id="question-prompt" class="lead"></p>
+        <form id="interview-form" autocomplete="off">
+          <label for="answer">답변</label>
+          <textarea id="answer" rows="5" maxlength="2000" autocomplete="off" spellcheck="false"
+            aria-describedby="question-title question-prompt answer-error"></textarea>
+          <fieldset id="voice-controls" class="voice-controls" hidden>
+            <legend>음성으로 답변</legend>
+            <div class="actions">
+              <button id="voice-start" class="button button-secondary" type="button" disabled>녹음 시작</button>
+              <button id="voice-stop" class="button button-secondary" type="button" disabled>녹음 끝내기</button>
+              <button id="voice-cancel" class="button button-quiet" type="button" disabled>녹음 취소</button>
+              <button id="voice-continue" class="button button-secondary" type="button" hidden>키보드로 계속</button>
+            </div>
+            <p id="voice-status" class="feedback quiet" role="status"></p>
+            <p id="voice-error" class="feedback error" role="alert"></p>
+          </fieldset>
+          <p id="answer-error" class="feedback error" role="alert"></p>
+          <div class="actions question-actions">
+            <button id="previous-question" class="button button-quiet previous" type="button">이전</button>
+            <button id="skip-question" class="button button-secondary" type="button">건너뛰기</button>
+            <button id="next-question" class="button button-primary" type="submit">다음</button>
+            <button id="retry-interview" class="button button-primary" type="button"
+              aria-describedby="answer-error" hidden>결과 다시 요청</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="busy-screen" class="processing card" aria-labelledby="busy-title" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <p class="eyebrow">상상이 만나기</p>
+        <h1 id="busy-title" tabindex="-1">답변을 분석 중입니다</h1>
+        <p class="lead">잠시만 기다려 주세요.</p>
+      </section>
+
+      <section id="result-screen" aria-labelledby="result-title" hidden>
+        <div class="result-heading">
+          <div>
+            <p id="result-kind" class="eyebrow">면담 결과</p>
+            <h1 id="result-title" tabindex="-1">오늘의 상상이와 추천 활동</h1>
+          </div>
+          <div class="actions">
+            <button id="print-ticket" class="button button-primary" type="button"
+              aria-describedby="ticket-status" disabled>영수증 PDF 저장</button>
+            <button id="new-interview" class="button button-secondary" type="button">새 면담</button>
+          </div>
+        </div>
+        <p id="ticket-status" class="feedback" role="status"></p>
+
+        <div class="result-grid">
+          <section class="character card" aria-labelledby="character-name">
+            <div class="art-frame"><img id="character-image" alt=""></div>
+            <div class="character-copy">
+              <p class="eyebrow">오늘 만난 상상이</p>
+              <h2 id="character-name"></h2>
+              <dl class="areas">
+                <div><dt>먼저 연결된 영역</dt><dd id="first-area"></dd></div>
+                <div><dt>함께 연결된 영역</dt><dd id="second-area"></dd></div>
+              </dl>
+              <p class="quiet">면담 답변에 따른 안내이며, 아동의 발달을 진단하거나 평가하지 않습니다.</p>
+            </div>
+          </section>
+
+          <section class="recommendation card" aria-labelledby="activity-heading">
+            <p id="recommendation-status" class="eyebrow" hidden>시연용 임시 추천</p>
+            <h2 id="activity-heading">추천 활동 순서</h2>
+            <div class="recommendation-grid">
+              <ol id="activity-list" class="activity-list" role="list"></ol>
+              <figure class="map-panel">
+                <figcaption id="map-heading"></figcaption>
+                <svg id="activity-map" role="img" aria-labelledby="map-heading map-description">
+                  <desc id="map-description"></desc>
+                  <g id="map-points"></g>
+                </svg>
+                <p class="quiet">숫자는 추천 순서입니다. 실제 위치나 이동 경로와 다를 수 있습니다.</p>
+                <p id="led-status" class="led-status" role="status"></p>
+                <p id="led-unavailable" class="led-status error" role="status"></p>
+              </figure>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer id="arduino-operator" class="operator" hidden>
+      <details id="arduino-settings">
+        <summary>운영자 설정 · Arduino USB 포트</summary>
+        <div class="operator-body">
+          <p class="quiet">보드 A–D의 USB 포트 배정은 이 노트북에만 저장합니다. 연결된 보드가 보고한 상태를 확인하거나 준비된 보드에 D2 시험 명령을 보낼 수 있습니다.</p>
+          <form id="arduino-form" autocomplete="off">
+            <div class="port-grid">
+              <label for="port-a">보드 A <select id="port-a" disabled><option value="">배정 안 함</option></select></label>
+              <label for="port-b">보드 B <select id="port-b" disabled><option value="">배정 안 함</option></select></label>
+              <label for="port-c">보드 C <select id="port-c" disabled><option value="">배정 안 함</option></select></label>
+              <label for="port-d">보드 D <select id="port-d" disabled><option value="">배정 안 함</option></select></label>
+            </div>
+            <p id="port-error" class="feedback error" role="alert"></p>
+            <div class="actions operator-actions">
+              <button id="rescan-ports" class="button button-secondary" type="button">USB 포트 다시 검색</button>
+              <button id="save-ports" class="button button-primary" type="submit" disabled>이 노트북에 저장</button>
+              <p id="port-status" class="feedback quiet" role="status"></p>
+            </div>
+          </form>
+          <section class="board-diagnostics" aria-labelledby="board-heading">
+            <h2 id="board-heading">LED 보드 연결 상태</h2>
+            <div class="actions operator-actions">
+              <button id="reconnect-led" class="button button-secondary" type="button" disabled>LED 보드 다시 연결</button>
+              <p id="led-operator-status" class="feedback quiet" role="status"></p>
+            </div>
+            <p id="led-operator-error" class="feedback error" role="alert"></p>
+            <p id="led-diagnostics-status" class="feedback quiet" role="status"></p>
+            <ul id="led-boards" class="port-grid board-list" role="list"></ul>
+          </section>
+        </div>
+      </details>
+    </footer>
+  </div>
+  <section id="receipt-sheet" hidden></section>
+</body>
+</html>

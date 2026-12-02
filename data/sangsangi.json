@@ -1,0 +1,22 @@
+[
+  {"id": "01", "first_area": "신체운동·건강", "second_area": "의사소통", "name": "따라상상이"},
+  {"id": "02", "first_area": "신체운동·건강", "second_area": "사회관계", "name": "짝꿍상상이"},
+  {"id": "03", "first_area": "신체운동·건강", "second_area": "예술경험", "name": "빙글상상이"},
+  {"id": "04", "first_area": "신체운동·건강", "second_area": "자연탐구", "name": "쑥쑥상상이"},
+  {"id": "05", "first_area": "의사소통", "second_area": "신체운동·건강", "name": "쫑긋상상이"},
+  {"id": "06", "first_area": "의사소통", "second_area": "사회관계", "name": "조아상상이"},
+  {"id": "07", "first_area": "의사소통", "second_area": "예술경험", "name": "라라상상이"},
+  {"id": "08", "first_area": "의사소통", "second_area": "자연탐구", "name": "왜요상상이"},
+  {"id": "09", "first_area": "사회관계", "second_area": "신체운동·건강", "name": "힘내상상이"},
+  {"id": "10", "first_area": "사회관계", "second_area": "의사소통", "name": "나눔상상이"},
+  {"id": "11", "first_area": "사회관계", "second_area": "예술경험", "name": "꾸미상상이"},
+  {"id": "12", "first_area": "사회관계", "second_area": "자연탐구", "name": "다정상상이"},
+  {"id": "13", "first_area": "예술경험", "second_area": "신체운동·건강", "name": "사뿐상상이"},
+  {"id": "14", "first_area": "예술경험", "second_area": "의사소통", "name": "띠용상상이"},
+  {"id": "15", "first_area": "예술경험", "second_area": "사회관계", "name": "루루상상이"},
+  {"id": "16", "first_area": "예술경험", "second_area": "자연탐구", "name": "그림상상이"},
+  {"id": "17", "first_area": "자연탐구", "second_area": "신체운동·건강", "name": "모야상상이"},
+  {"id": "18", "first_area": "자연탐구", "second_area": "의사소통", "name": "똑똑상상이"},
+  {"id": "19", "first_area": "자연탐구", "second_area": "사회관계", "name": "척척상상이"},
+  {"id": "20", "first_area": "자연탐구", "second_area": "예술경험", "name": "뚝딱상상이"}
+]

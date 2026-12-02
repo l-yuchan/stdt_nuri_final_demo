@@ -34,6 +34,10 @@ def test_unknown_key_is_rejected(tmp_path: Path) -> None:
 
 def test_paths_resolve_against_project_root(tmp_path: Path) -> None:
     path = tmp_path / "cfg.toml"
-    path.write_text('[ml]\nmodel_dir = "../nuri-mvp/models"\n', encoding="utf-8")
+    path.write_text(
+        '[ml]\nmodel_dir = "../nuri-mvp/models"\n[led]\ndemo_wiring = "runs/wiring.csv"\n',
+        encoding="utf-8",
+    )
     config = load_config(path)
     assert config.ml.model_dir == (PROJECT_ROOT / "../nuri-mvp/models").resolve()
+    assert config.led.demo_wiring == PROJECT_ROOT / "runs" / "wiring.csv"
