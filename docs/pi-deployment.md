@@ -11,19 +11,15 @@
 
 ## 1. 코드와 모델
 
-두 저장소를 **같은 부모 디렉터리**에 둔다. `pyproject.toml`이 `../nuri-mvp`를 경로 의존성으로 보기 때문이다.
+코드와 영역 모델은 `nuri-device` 디렉터리에 함께 들어 있다. 다른 저장소는 필요 없다.
 
 ```sh
-# 랩탑에서 (nuri-device와 nuri-mvp를 ~/nuri 아래에 나란히 둔다)
 ssh pi@raspberrypi "mkdir -p ~/nuri"            # rsync는 중간 디렉터리를 만들지 않는다
-rsync -a --exclude .venv --exclude .pio --exclude runs \
+rsync -a --exclude .venv --exclude .pio --exclude runs --exclude config.toml \
   nuri-device/ pi@raspberrypi:~/nuri/nuri-device/
-rsync -a --exclude .venv --exclude .pytest_cache --exclude .ruff_cache \
-  nuri-mvp/ pi@raspberrypi:~/nuri/nuri-mvp/
 ```
 
-`nuri-mvp`는 모델 파일만이 아니라 **패키지 전체**가 필요하다(`pip install -e`가 `pyproject.toml`을 읽는다).
-모델만 따로 두고 싶다면 `[ml] model_dir`을 모델 디렉터리로 직접 지정한다.
+별도 영역 모델을 쓸 때만 `[ml] model_dir`에 설치 경로를 지정한다.
 
 ## 2. 파이썬 환경과 GPIO 스택
 
@@ -32,29 +28,17 @@ sudo apt update
 sudo apt install -y espeak-ng libportaudio2 swig gcc  # TTS, 마이크, lgpio 소스 빌드 도구
 
 cd ~/nuri/nuri-device
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[semantic,pi,voice]"
-
-# GPIO 바인딩은 반드시 venv의 파이썬에 넣는다. apt의 python3-lgpio는 Bookworm의
-# CPython 3.11용이라 3.12 venv에서는 import되지 않는다(--system-site-packages로도 안 됨).
-uv pip install --python .venv/bin/python lgpio
-.venv/bin/python -c "import gpiozero, lgpio; print('gpio ok')"   # 실패하면 GPIO 경로는 못 쓴다
+uv run --locked --extra pi --extra voice --extra semantic --with lgpio \
+  python -c "import gpiozero, lgpio; print('gpio ok')"
 ```
 
-`import lgpio`가 실패하면 다음 순서로 맞춘다.
-
-- `uv pip install --python .venv/bin/python lgpio`를 실제로 돌렸는지 확인 (apt 설치만으로는 부족)
-- 소스 빌드로 넘어갔다면 `sudo apt install swig gcc liblgpio-dev` 후 다시 설치
-- 그래도 안 되면 시스템 파이썬(3.11)에 맞춘다: `sudo apt install python3-lgpio` +
-  `uv venv --python 3.11 --system-site-packages .venv` (venv와 apt 확장의 CPython 버전이 같아야 한다)
-
-- `.[semantic]`은 E5(`sentence-transformers`+`torch`, 약 1GB)를 넣는다.
-- `.[pi]`는 `gpiozero`를 넣는다. Pi 5의 GPIO는 별도의 `lgpio` 바인딩이 필요하므로 위처럼 venv에 넣는다.
-- `.[voice]`는 마이크·PCM 리샘플링·STT에 필요한 파이썬 패키지를 넣는다. `faster-whisper`의 모델 가중치는 별도이므로 미리 준비하고 `[audio] whisper_model`에 로컬 모델 디렉터리 경로를 지정한다.
+- `--extra semantic`은 E5(`sentence-transformers`와 `torch`)를 설치한다. TF-IDF를 쓸 때는 생략할 수 있다.
+- `--extra pi`는 `gpiozero`를 설치한다. Pi 5용 Python `lgpio` 바인딩은 `--with lgpio`로 함께 실행한다. 소스 빌드가 실패하면 `sudo apt install swig gcc liblgpio-dev`를 실행한 뒤 다시 시도한다.
+- `--extra voice`는 마이크·PCM 리샘플링·STT 의존성을 설치한다. `faster-whisper` 모델 가중치는 별도이므로 미리 준비하고 `[audio] whisper_model`에 로컬 모델 디렉터리를 지정한다.
 
 ## 3. 설정
 
-`config.toml`에서 기존 프로토타입의 하드웨어를 아래와 같이 설정한다. 모델 경로와 핀은 실제 설치에 맞춘다.
+`config.toml`에서 기존 프로토타입의 하드웨어를 아래와 같이 설정한다. 핀은 실제 설치에 맞춘다.
 
 ```toml
 [led]
@@ -72,7 +56,6 @@ backend = "espeak"               # sapi는 Windows 전용
 
 [ml]
 extractor = "e5"                 # torch 없이 가려면 "tfidf"
-model_dir = "../nuri-mvp/models"
 ```
 
 기존 단일 보드 프로토타입에서 USB 아두이노를 유지하면 `[led] backend = "arduino"`와
@@ -81,20 +64,20 @@ model_dir = "../nuri-mvp/models"
 > GPIO를 쓸 때 `data/floor1_leds.csv`의 D2–D13/A0–A3는 **아두이노 핀 이름**이다. 파이에서는
 > 의미가 없으므로 `rpi_pins`(BCM 번호)가 기준이 된다. 배선표를 파이 기준으로 다시 적어 두는 것을 권한다.
 
-설정 후 `.venv/bin/python -m nuri_device doctor`를 실행해 `"led": {"backend": "rpi_gpio"}`가 나오는지
+아래 `doctor` 명령을 실행해 `"led": {"backend": "rpi_gpio"}`가 나오는지
 확인한다. 대신 `"라즈베리 GPIO를 열 수 없어 LED는 시뮬레이션 모드입니다"` 같은 note가 보이면 GPIO
 백엔드가 안 잡힌 것이다(대부분 lgpio import 실패).
 
 ## 4. 실행
 
 ```sh
-.venv/bin/python -m nuri_device doctor     # 백엔드·지표 수 확인
-.venv/bin/python -m nuri_device serve --prototype   # http://127.0.0.1:8770
+uv run --locked --extra pi --extra voice --extra semantic --with lgpio nuri-device doctor
+uv run --locked --extra pi --extra voice --extra semantic --with lgpio nuri-device serve --prototype
 ```
 
 ### 부팅 시 자동 실행 (systemd)
 
-`/etc/systemd/system/nuri-device.service`
+`/etc/systemd/system/nuri-device.service` 예시 (`uv` 위치는 실제 설치 경로로 바꾼다).
 
 ```ini
 [Unit]
@@ -104,7 +87,7 @@ After=network.target sound.target
 [Service]
 User=pi
 WorkingDirectory=/home/pi/nuri/nuri-device
-ExecStart=/home/pi/nuri/nuri-device/.venv/bin/python -m nuri_device serve --prototype
+ExecStart=/home/pi/.local/bin/uv run --locked --extra pi --extra voice --extra semantic --with lgpio nuri-device serve --prototype
 Restart=on-failure
 
 [Install]
@@ -136,7 +119,7 @@ Exec=chromium --kiosk --noerrdialogs --disable-infobars --app=http://127.0.0.1:8
 ## 6. 아직 검증하지 않은 것
 
 - Pi 실기에서의 GPIO 점등(이 세션에는 파이가 없다), 16핀 동시 구동 전류
-- `uv pip install lgpio`가 Bookworm arm64 / CPython 3.12에 그대로 설치되는지 (휠이 없으면 위의 소스 빌드 경로)
+- Bookworm arm64에서 `lgpio` 설치(휠이 없으면 위의 소스 빌드 도구 사용)
 - Pi에서의 E5·whisper 지연(랩탑 측정: E5 시작 약 20초, 세션 0.1초)
 - USB 마이크/스피커의 ALSA 장치 이름과 기본 장치 설정
 

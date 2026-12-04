@@ -36,7 +36,7 @@ def _analyze(args: argparse.Namespace) -> int:
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    config = load_config()
+    config = load_config(args.config)
     host = args.host or config.server.host
     port = args.port or config.server.port
     if args.prototype:
@@ -108,6 +108,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     serve = sub.add_parser("serve", help="키오스크 웹 서버를 띄운다")
     serve.add_argument("--host")
+    serve.add_argument("--config", type=Path, help="사용할 TOML 설정 파일")
     serve.add_argument("--port", type=int)
     serve.add_argument("--prototype", action="store_true", help="기존 단일 입력 프로토타입")
     serve.set_defaults(func=_serve)
@@ -126,6 +127,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     doctor.set_defaults(func=_doctor)
 
     args = parser.parse_args(argv)
+    if args.command == "serve" and args.config is not None and not args.config.is_file():
+        parser.error(f"설정 파일을 찾을 수 없습니다: {args.config}")
     return int(args.func(args))
 
 

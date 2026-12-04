@@ -21,8 +21,7 @@ from typing import Any
 
 from nuri_device.hardware.base import HardwareError
 
-SPEAK_SCRIPT = Path(__file__).with_name("speak_ko.ps1")
-DEFAULT_VOICE = "Microsoft Heami"
+DEFAULT_VOICE = "Microsoft Heami Desktop"
 VIRTUAL_OUTPUT_HINTS = ("voicemeeter", "vb-audio", "virtual", "매퍼", "mapper")
 DISPLAY_OUTPUT_HINTS = (
     "aaa(",
@@ -55,26 +54,41 @@ class SapiSpeaker:
         self._output_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S-%f")
         path = self._output_dir / f"tts-{stamp}.wav"
-        args = [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(SPEAK_SCRIPT),
-            "-Text",
-            text,
-            "-OutFile",
-            str(path),
-            "-Voice",
-            self._voice,
-        ]
-        result = subprocess.run(args, capture_output=True, check=False, text=True)  # noqa: S603
-        if result.returncode != 0 or not path.exists():
-            message = f"SAPI failed ({result.returncode}): {result.stderr[-300:]}"
-            raise HardwareError(message)
+        _write_sapi_wav(path, text, self._voice)
         _play_wav(path, self._device_request)
         return path
+
+
+def _write_sapi_wav(path: Path, text: str, voice_name: str) -> None:
+    """Create a 22.05 kHz, 16-bit mono WAV using SAPI on this thread."""
+    import pythoncom
+    from win32com.client import Dispatch
+
+    try:
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+    except pythoncom.com_error as error:
+        raise HardwareError(f"cannot initialize SAPI: {error}") from error
+
+    voice = voices = stream = None
+    try:
+        voice = Dispatch("SAPI.SpVoice")
+        voices = voice.GetVoices(f"Name={voice_name}")
+        if not voices.Count:
+            raise HardwareError(f"SAPI voice not installed: {voice_name}")
+        voice.Voice = voices.Item(0)
+        stream = Dispatch("SAPI.SpFileStream")
+        stream.Format.Type = 22  # SAFT22kHz16BitMono
+        stream.Open(str(path), 3)  # SSFMCreateForWrite
+        try:
+            voice.AudioOutputStream = stream
+            voice.Speak(text, 16)  # SVSFIsNotXML
+        finally:
+            stream.Close()
+    except pythoncom.com_error as error:
+        raise HardwareError(f"SAPI synthesis failed: {error}") from error
+    finally:
+        voice = voices = stream = None
+        pythoncom.CoUninitialize()
 
 
 class EspeakSpeaker:

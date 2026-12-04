@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _TTL_SECONDS = 24 * 60 * 60
 _CODE_PATTERN = re.compile(r"NURI1:[A-Za-z0-9_-]{32}")
 _CREATE_RECEIPTS = """
@@ -43,7 +43,12 @@ class SavedReceipt:
     display: dict[str, Any]
     states: dict[int, int]
     wiring: dict[int, tuple[str, int]]
-    ticket: dict[str, str]
+    code: str
+
+    @property
+    def ticket(self) -> dict[str, str]:
+        """Build the browser ticket only when displaying the receipt."""
+        return _ticket(self.code)
 
 
 def valid_ticket_code(code: str) -> bool:
@@ -84,7 +89,7 @@ def _read_snapshot(payload: str, code: str) -> SavedReceipt:
     except (KeyError, TypeError, ValueError, RecursionError):
         raise ReceiptUnavailable("The receipt snapshot is unreadable.") from None
 
-    return SavedReceipt(display, states, wiring, _ticket(code))
+    return SavedReceipt(display, states, wiring, code)
 
 
 class ReceiptStore:
@@ -139,12 +144,10 @@ class ReceiptStore:
             return None
         with self._database() as db:
             row = db.execute(
-                "SELECT schema_version, payload FROM receipts WHERE code = ? AND expires_at > ?",
-                (code, self._clock()),
+                "SELECT payload FROM receipts WHERE code = ? AND schema_version = ? "
+                "AND expires_at > ?",
+                (code, _SCHEMA_VERSION, self._clock()),
             ).fetchone()
         if row is None:
             return None
-        version, payload = row
-        if version != _SCHEMA_VERSION:
-            raise ReceiptUnavailable("The receipt snapshot version is unsupported.")
-        return _read_snapshot(payload, code)
+        return _read_snapshot(row[0], code)

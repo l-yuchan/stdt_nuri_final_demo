@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import csv
 import itertools
 import json
 import logging
+import sys
 from base64 import b64encode
 from contextlib import asynccontextmanager, suppress
 from hashlib import sha256
@@ -26,25 +26,33 @@ from nuri_device.hardware.led_map import ArduinoMap
 from nuri_device.ml.bank import AREAS
 from nuri_device.ml.scorer import AreaScorer
 from nuri_device.server.arduino_ports import arduino_port_router, get_arduino_connections
+from nuri_device.server.demo_admin import (
+    admin_router,
+    apply_device_settings,
+    is_local_kiosk,
+    load_demo_wiring,
+    require_local_admin,
+)
 from nuri_device.server.demo_receipts import ReceiptStore, ReceiptUnavailable, valid_ticket_code
 from nuri_device.server.demo_voice import DemoVoice
+from nuri_device.server.receipt_printer import ReceiptPrinter, ReceiptPrintError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
     from nuri_device.config import AppConfig
+    from nuri_device.server.demo_receipts import SavedReceipt
 
 STATIC_DIR = Path(__file__).with_name("static")
 LOGGER = logging.getLogger(__name__)
 BOARD_SLOTS = "ABCD"
-UNO_PINS = {f"D{pin}": pin for pin in range(2, 14)} | {f"A{pin}": 14 + pin for pin in range(6)}
 LED_REFRESH_SECONDS = 3.0
 
 type SessionKind = Literal["interview", "replay"]
 
 
 class Question(BaseModel):
-    """One fixed question and its on-screen follow-up instruction."""
+    """One interview question and its short prompt."""
 
     id: str
     title: str
@@ -55,7 +63,6 @@ class Interview(BaseModel):
     """The versioned, ordered questions shown by the kiosk."""
 
     version: str
-    intro: str
     questions: list[Question] = Field(min_length=1)
 
 
@@ -85,8 +92,8 @@ class Submission(SessionAction):
     answers: list[Answer]
 
 
-class Replay(SessionAction):
-    """Look up a receipt by its offline code."""
+class ReceiptAction(SessionAction):
+    """Look up or print a receipt by its offline code."""
 
     code: str
 
@@ -103,34 +110,41 @@ class Character(BaseModel):
         """Locate the bundled crop of the official artwork."""
         return STATIC_DIR / "sangsangi" / f"{self.id}.jpg"
 
+    def silhouette_path(self) -> Path:
+        """Locate the bundled print silhouette for this character."""
+        return STATIC_DIR / "silhouettes" / f"{self.id}.png"
+
 
 class Activities(BaseModel):
     """Editable recommendation order, independent of the character assignment."""
 
-    provisional: bool
     activities_by_character: dict[str, list[int]]
 
 
+class Exhibit(BaseModel):
+    """An activity and its verified floor."""
+
+    id: int
+    title: str = Field(min_length=1)
+    floor: int = Field(gt=0)
+
+
 class DemoCatalog:
-    """Ready-to-display questions, characters, activities and map."""
+    """Ready-to-display questions, characters and recommended exhibits."""
 
     def __init__(
         self,
         interview: Interview,
         characters: list[Character],
         activities: Activities,
-        exhibits: list[dict[str, Any]],
-        layout: dict[str, Any],
+        exhibits: list[Exhibit],
     ) -> None:
         """Load and cross-check all references before handling a session."""
         self.interview = interview
         self.question_ids = tuple(question.id for question in interview.questions)
         self.characters = {(item.first_area, item.second_area): item for item in characters}
         self.activities = activities
-        self.exhibits = {
-            item["id"]: {key: item[key] for key in ("id", "title", "blurb")} for item in exhibits
-        }
-        self.layout = layout
+        self.exhibits = {item.id: item.model_dump() for item in exhibits}
         if len(set(self.question_ids)) != len(self.question_ids):
             raise ValueError("Duplicate demo question ID")
         ids = {item.id for item in characters}
@@ -143,17 +157,16 @@ class DemoCatalog:
             raise ValueError("Expected 20 unique official characters for the ordered area pairs")
         if ids != activities.activities_by_character.keys():
             raise ValueError("Missing or unexpected character in demo recommendations")
-        spots = {spot["id"] for spot in layout["spots"]}
-        if len(self.exhibits) != len(exhibits) or spots != self.exhibits.keys():
-            raise ValueError("Demo map and exhibit IDs must match")
+        if len(self.exhibits) != len(exhibits):
+            raise ValueError("Duplicate exhibit ID")
         for character in characters:
-            if not character.artwork_path().is_file():
-                raise ValueError(f"Missing artwork for character {character.id}")
+            if not character.artwork_path().is_file() or not character.silhouette_path().is_file():
+                raise ValueError(f"Missing artwork or silhouette for character {character.id}")
             recommended = activities.activities_by_character[character.id]
             if (
-                not recommended
-                or len(set(recommended)) != len(recommended)
-                or not spots.issuperset(recommended)
+                len(recommended) != 5
+                or len(set(recommended)) != 5
+                or any(activity not in self.exhibits for activity in recommended)
             ):
                 raise ValueError(f"Invalid demo recommendation for character {character.id}")
 
@@ -164,8 +177,9 @@ class DemoCatalog:
             Interview.model_validate_json((data_dir / "demo_interview.json").read_bytes()),
             TypeAdapter(list[Character]).validate_json((data_dir / "sangsangi.json").read_bytes()),
             Activities.model_validate_json((data_dir / "demo_recommendations.json").read_bytes()),
-            json.loads((data_dir / "exhibits.json").read_bytes())["exhibits"],
-            json.loads((data_dir / "floor1_layout.json").read_bytes()),
+            TypeAdapter(list[Exhibit]).validate_python(
+                json.loads((data_dir / "exhibits.json").read_bytes())["exhibits"]
+            ),
         )
 
     def description(self, submission: Submission) -> str:
@@ -185,56 +199,22 @@ class DemoCatalog:
     def result(self, first_area: str, second_area: str) -> dict[str, Any]:
         """Return display data only, never the entered answers."""
         character = self.characters[first_area, second_area]
-        primary, *secondary = self.activities.activities_by_character[character.id]
+        activities = self.activities.activities_by_character[character.id]
         artwork = character.artwork_path().read_bytes()
+        silhouette = character.silhouette_path().read_bytes()
         return {
             "character": {
                 **character.model_dump(),
                 "image_url": f"data:image/jpeg;base64,{b64encode(artwork).decode('ascii')}",
+                "silhouette_url": f"data:image/png;base64,{b64encode(silhouette).decode('ascii')}",
                 "art_version": sha256(artwork).hexdigest(),
             },
-            "recommendation": {
-                "primary": self.exhibits[primary],
-                "secondary": [self.exhibits[activity] for activity in secondary],
-                "provisional": self.activities.provisional,
-            },
-            "layout": self.layout,
+            "recommendation": {"activities": [self.exhibits[activity] for activity in activities]},
         }
 
 
-def _load_wiring(path: Path | None, activities: dict[int, Any]) -> dict[int, tuple[str, int]]:
-    """Load only explicitly verified activity-to-port wiring, never infer a board."""
-    if path is None:
-        return {}
-    wiring: dict[int, tuple[str, int]] = {}
-    claimed: set[tuple[str, int]] = set()
-    with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = csv.DictReader(handle)
-        if rows.fieldnames != ["activity_id", "board", "pin"]:
-            raise ValueError(f"{path.name}: expected activity_id,board,pin")
-        for row in rows:
-            try:
-                activity = int(row["activity_id"])
-                board = row["board"].strip().upper()
-                pin = UNO_PINS[row["pin"].strip().upper()]
-            except (AttributeError, KeyError, TypeError, ValueError) as error:
-                raise ValueError(f"{path.name}:{rows.line_num}: invalid route") from error
-            route = (board, pin)
-            if (
-                len(board) != 1
-                or board not in BOARD_SLOTS
-                or activity not in activities
-                or activity in wiring
-                or route in claimed
-            ):
-                raise ValueError(f"{path.name}:{rows.line_num}: unknown or duplicate route")
-            wiring[activity] = route
-            claimed.add(route)
-    return wiring
-
-
 async def _require_same_origin(request: Request) -> None:
-    """Prevent cross-origin pages from starting the microphone or changing LEDs."""
+    """Prevent a cross-origin page from controlling kiosk hardware."""
     if request.method not in {"POST", "PUT"}:
         return
     origin = request.headers.get("origin")
@@ -244,19 +224,45 @@ async def _require_same_origin(request: Request) -> None:
 
 def create_demo_app(config: AppConfig) -> FastAPI:
     """Serve the keyboard/voice kiosk and configured real Arduino outputs."""
+    base_config = config
+    config = apply_device_settings(base_config)
     catalog = DemoCatalog.load(config.data_dir)
     scorer = AreaScorer(config.ml.model_dir)
     voice = DemoVoice(config)
-    wiring = _load_wiring(config.led.demo_wiring, catalog.exhibits)
+    wiring = load_demo_wiring(config.led.demo_wiring, catalog.exhibits.keys())
     leds = ArduinoMap(wiring, config.led)
     arduino = leds.name == "arduino"
     store = ReceiptStore(config.runs_dir / "demo-receipts.sqlite3")
+    print_queue = config.printing.queue.strip()
+    printer = ReceiptPrinter(print_queue) if sys.platform == "win32" and print_queue else None
+    print_lock = Lock()
     led_lock = Lock()
     owner: tuple[str, SessionKind | None] | None = None
+    active_ticket: str | None = None
     pending_replay: str | None = None
 
     def stale_session() -> HTTPException:
         return HTTPException(409, "이용이 종료되었습니다. 다시 시작해 주세요.")
+
+    def ensure_current_result(action: ReceiptAction) -> None:
+        if owner is None or owner[0] != action.session_id or active_ticket != action.code:
+            raise stale_session()
+
+    def queue_for(request: Request) -> str | None:
+        return print_queue if printer is not None and is_local_kiosk(request) else None
+
+    def load_saved_receipt(code: str) -> SavedReceipt:
+        try:
+            saved = store.load(code)
+        except ReceiptUnavailable:
+            raise HTTPException(503, "지금은 영수증을 읽을 수 없습니다.") from None
+        if saved is None:
+            raise HTTPException(404, "영수증을 찾을 수 없거나 보관 시간이 지났습니다.")
+        if saved.display.keys() != {"character", "recommendation"} or not all(
+            isinstance(section, dict) for section in saved.display.values()
+        ):
+            raise HTTPException(503, "지금은 영수증을 읽을 수 없습니다.")
+        return saved
 
     def refresh_leds(*, force: bool = False) -> dict[str, Any]:
         with led_lock:
@@ -307,8 +313,13 @@ def create_demo_app(config: AppConfig) -> FastAPI:
         dependencies=[Depends(_require_same_origin)],
     )
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.include_router(admin_router(base_config, config))
     if arduino:
-        app.include_router(arduino_port_router(config.runs_dir))
+        app.include_router(
+            arduino_port_router(config.runs_dir),
+            dependencies=[Depends(require_local_admin)],
+            include_in_schema=False,
+        )
     app.include_router(voice.router)
 
     @app.middleware("http")
@@ -316,7 +327,13 @@ def create_demo_app(config: AppConfig) -> FastAPI:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         response = await call_next(request)
-        if request.url.path in {"/api/demo/interview", "/api/demo/replay"}:
+        path = request.url.path
+        admin_path = path in {"/admin", "/admin/", "/api/demo/arduino-ports"} or path.startswith(
+            "/api/admin/"
+        )
+        if admin_path:
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        if admin_path or path in {"/api/demo/interview", "/api/demo/replay", "/api/demo/print"}:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -338,11 +355,12 @@ def create_demo_app(config: AppConfig) -> FastAPI:
 
     @app.post("/api/demo/session")
     def start_session(start: SessionStart) -> dict[str, str]:
-        nonlocal owner, pending_replay
+        nonlocal owner, pending_replay, active_ticket
         session_id = uuid4().hex
         with led_lock:
             if start.kind == "interview":
                 owner = (session_id, "interview")
+                active_ticket = None
                 pending_replay = None
                 leds.clear()
             else:
@@ -350,7 +368,8 @@ def create_demo_app(config: AppConfig) -> FastAPI:
         return {"session_id": session_id}
 
     @app.post("/api/demo/interview")
-    def interview(submission: Submission) -> dict[str, Any]:
+    def interview(submission: Submission, request: Request) -> dict[str, Any]:
+        nonlocal active_ticket
         with led_lock:
             if owner != (submission.session_id, "interview"):
                 raise stale_session()
@@ -360,9 +379,9 @@ def create_demo_app(config: AppConfig) -> FastAPI:
             display = catalog.result(first["area"], second["area"])
         except OSError:
             raise HTTPException(503, "결과 그림을 읽을 수 없습니다.") from None
-        recommendation = display["recommendation"]
-        states = {item["id"]: config.led.secondary_state for item in recommendation["secondary"]}
-        states[recommendation["primary"]["id"]] = config.led.primary_state
+        primary, *secondary = display["recommendation"]["activities"]
+        states = {item["id"]: config.led.secondary_state for item in secondary}
+        states[primary["id"]] = config.led.primary_state
         with led_lock:
             if owner != (submission.session_id, "interview"):
                 raise stale_session()
@@ -371,32 +390,26 @@ def create_demo_app(config: AppConfig) -> FastAPI:
             except ReceiptUnavailable:
                 LOGGER.warning("Could not save the demo receipt.")
                 ticket = None
+            active_ticket = ticket["code"] if ticket is not None else None
             leds.apply(states)
             return {
                 **display,
                 "led": leds.status(),
                 "ticket": ticket,
+                "print_queue": queue_for(request),
                 "led_unavailable": [],
             }
 
     @app.post("/api/demo/replay")
-    def replay(submission: Replay) -> dict[str, Any]:
-        nonlocal owner, pending_replay
+    def replay(submission: ReceiptAction, request: Request) -> dict[str, Any]:
+        nonlocal owner, pending_replay, active_ticket
         with led_lock:
             if pending_replay != submission.session_id:
                 raise stale_session()
         if not valid_ticket_code(submission.code):
             raise HTTPException(422, "영수증 QR 형식을 확인해 주세요.")
-        try:
-            saved = store.load(submission.code)
-        except ReceiptUnavailable:
-            raise HTTPException(503, "지금은 영수증을 읽을 수 없습니다.") from None
-        if saved is None:
-            raise HTTPException(404, "영수증을 찾을 수 없거나 보관 시간이 지났습니다.")
-        if saved.display.keys() != {"character", "recommendation", "layout"} or not all(
-            isinstance(section, dict) for section in saved.display.values()
-        ):
-            raise HTTPException(503, "지금은 영수증을 읽을 수 없습니다.")
+        saved = load_saved_receipt(submission.code)
+        ticket = saved.ticket
 
         states = {}
         unavailable = []
@@ -409,25 +422,57 @@ def create_demo_app(config: AppConfig) -> FastAPI:
             if pending_replay != submission.session_id:
                 raise stale_session()
             owner = (submission.session_id, "replay")
+            active_ticket = saved.code
             pending_replay = None
             leds.apply(states)
             return {
                 **saved.display,
                 "led": leds.status(),
-                "ticket": saved.ticket,
+                "ticket": ticket,
+                "print_queue": queue_for(request),
                 "led_unavailable": sorted(unavailable),
             }
 
-    @app.get("/api/demo/led")
+    @app.post("/api/demo/print", status_code=202)
+    def print_receipt(action: ReceiptAction, request: Request) -> dict[str, int]:
+        if not is_local_kiosk(request):
+            raise HTTPException(403, "이 노트북의 키오스크 화면에서만 인쇄할 수 있습니다.")
+        if printer is None:
+            raise HTTPException(
+                503, "지정된 Windows 영수증 프린터가 없습니다. PDF 저장을 이용해 주세요."
+            )
+        if not print_lock.acquire(blocking=False):
+            raise HTTPException(
+                409, "다른 영수증을 인쇄 큐에 보내는 중입니다. 잠시 뒤 다시 시도해 주세요."
+            )
+        try:
+            with led_lock:
+                ensure_current_result(action)
+            saved = load_saved_receipt(action.code)
+            with led_lock:
+                ensure_current_result(action)
+            return {"job_id": printer.submit(saved)}
+        except ReceiptPrintError as error:
+            raise HTTPException(503, str(error)) from error
+        finally:
+            print_lock.release()
+
+    @app.get("/api/admin/led", dependencies=[Depends(require_local_admin)], include_in_schema=False)
     def led_status() -> dict[str, Any]:
         with led_lock:
             return leds.status()
 
-    @app.post("/api/demo/led/reconnect")
+    @app.post(
+        "/api/admin/led/reconnect", dependencies=[Depends(require_local_admin)],
+        include_in_schema=False,
+    )
     def led_reconnect() -> dict[str, Any]:
         return refresh_leds(force=True)
 
-    @app.post("/api/demo/led/identify/{slot}")
+    @app.post(
+        "/api/admin/led/identify/{slot}", dependencies=[Depends(require_local_admin)],
+        include_in_schema=False,
+    )
     def led_identify(slot: str) -> dict[str, Any]:
         if len(slot) != 1 or slot not in BOARD_SLOTS:
             raise HTTPException(404, "보드 A, B, C, D만 점검할 수 있습니다.")
@@ -440,7 +485,7 @@ def create_demo_app(config: AppConfig) -> FastAPI:
 
     @app.post("/api/demo/reset")
     def reset(action: SessionAction) -> dict[str, Any]:
-        nonlocal owner, pending_replay
+        nonlocal owner, pending_replay, active_ticket
         with led_lock:
             if pending_replay == action.session_id:
                 pending_replay = None
@@ -448,6 +493,7 @@ def create_demo_app(config: AppConfig) -> FastAPI:
             if applied:
                 # Keep reset retries valid, but invalidate work from this session.
                 owner = (action.session_id, None)
+                active_ticket = None
                 leds.clear()
             return {"applied": applied, "led": leds.status()}
 

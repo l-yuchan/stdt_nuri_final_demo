@@ -3,16 +3,12 @@
 ## 명령
 
 ```sh
-uv venv --python 3.13 .venv
-uv pip install --python .venv/Scripts/python.exe -e ".[semantic,dev]"   # Windows
-uv pip install --python .venv/bin/python -e ".[semantic,dev]"           # Linux/Pi
-
-.venv/Scripts/python.exe -m pytest -q
-.venv/Scripts/ruff.exe check .
-.venv/Scripts/python.exe -m nuri_device doctor
-.venv/Scripts/python.exe -m nuri_device analyze --text "..."
-.venv/Scripts/python.exe -m nuri_device serve            # http://127.0.0.1:8770
-pio run -d firmware/led_controller                       # 펌웨어 빌드
+uv run --locked --extra dev pytest -q
+uv run --locked --extra dev ruff check .
+uv run --locked nuri-device doctor
+uv run --locked --extra semantic nuri-device analyze --text "..."
+uv run --locked nuri-device serve --config config.rehearsal.toml
+uv run --locked --with platformio pio run -d firmware/led_controller
 ```
 
 ## 지켜야 할 경계
@@ -35,4 +31,4 @@ pio run -d firmware/led_controller                       # 펌웨어 빌드
 ## 임시 데이터
 
 `data/personality_exhibits.json`, `data/floor1_layout.json`, `exhibits.json`의 영역 태그·소개는
-프로토타입용 임시 값이다. 팀이 확정한 상상이 표는 전체 작업 폴더의 `docs/project-direction.md`를 따른다. 캐릭터 매핑을 갱신할 때는 `scripts/build_personality_map.py`와 생성 JSON을 함께 변경한다. 전시 제목과 번호는 실데이터이고 활동 배정은 별도다.
+프로토타입용 임시 값이다. 팀이 확정한 상상이 매핑은 `data/sangsangi.json`을 따른다. `scripts/build_personality_map.py`는 기존 프로토타입의 유형·전시 매핑만 생성한다.

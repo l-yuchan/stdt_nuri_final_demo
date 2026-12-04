@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Literal
 
+from nuri_mvp import MODEL_DIR
+
 PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 CONFIG_ENV: Final[str] = "NURI_DEVICE_CONFIG"
 
@@ -80,9 +82,16 @@ class MlConfig:
     """Model locations and the recommendation basis."""
 
     extractor: Literal["e5", "tfidf"] = "e5"
-    model_dir: Path = PROJECT_ROOT.parent / "nuri-mvp" / "models"
+    model_dir: Path = MODEL_DIR
     basis: Literal["strength", "weakness"] = "strength"
     link_top_k: int = 3
+
+
+@dataclass(frozen=True, slots=True)
+class PrintConfig:
+    """Opt into a specific Windows print queue for the demo kiosk."""
+
+    queue: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +114,7 @@ class AppConfig:
     speaker: SpeakerConfig = field(default_factory=SpeakerConfig)
     ml: MlConfig = field(default_factory=MlConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    printing: PrintConfig = field(default_factory=PrintConfig)
 
     @property
     def exhibits_path(self) -> Path:
@@ -149,8 +159,8 @@ def _section(payload: dict[str, Any], name: str, dataclass_type: type) -> Any:  
 def load_config(path: Path | None = None) -> AppConfig:
     """Load the TOML config, or return defaults when no file exists.
 
-    Paths in the file are resolved against the project root, so the same file
-    works from any working directory.
+    Data paths in the file are resolved against the project root, so the same
+    file works from any working directory. ``runs_dir`` isolates local state.
     """
     candidate = path or Path(os.environ.get(CONFIG_ENV, PROJECT_ROOT / "config.toml"))
     if not candidate.exists():
@@ -164,10 +174,11 @@ def load_config(path: Path | None = None) -> AppConfig:
     return AppConfig(
         root=root,
         data_dir=root / "data",
-        runs_dir=root / "runs",
+        runs_dir=(root / payload.get("runs_dir", "runs")).resolve(),
         led=_section(payload, "led", LedConfig),
         audio=_section(payload, "audio", AudioConfig),
         speaker=_section(payload, "speaker", SpeakerConfig),
         ml=_section(payload, "ml", MlConfig),
         server=_section(payload, "server", ServerConfig),
+        printing=_section(payload, "printing", PrintConfig),
     )

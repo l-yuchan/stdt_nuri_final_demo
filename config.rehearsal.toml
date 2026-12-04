@@ -1,3 +1,5 @@
+runs_dir = "runs/rehearsal"
+
 [led]
 backend = "mock"
 
@@ -11,7 +13,6 @@ enabled = false
 
 [ml]
 extractor = "tfidf"
-model_dir = "../nuri-mvp/models"
 
 [server]
 host = "127.0.0.1"

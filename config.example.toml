@@ -2,6 +2,9 @@
 # 이 파일은 Arduino와 마이크·STT를 사용하는 실제 노트북용 설정 예시입니다.
 # 키보드 전용 리허설은 config.rehearsal.toml을 사용합니다. 설치는 uv sync --locked로 충분하며 voice 추가 옵션은 필요 없습니다.
 
+# 운영자 설정과 영수증 등 로컬 실행 자료의 위치 (프로젝트 기준)
+# runs_dir = "runs"
+
 [led]
 backend = "arduino"        # arduino | rpi_gpio | mock
 serial_port = "auto"       # 단일 보드 프로토타입 전용
@@ -33,9 +36,13 @@ enabled = true
 
 [ml]
 extractor = "e5"           # e5 | tfidf
-model_dir = "../nuri-mvp/models"
 basis = "strength"         # strength | weakness
 link_top_k = 3
+
+[printing]
+# Windows 프린터 목록에 등록된 실제 영수증 큐의 이름을 그대로 넣으세요.
+# 비워 두면 Windows 실물 인쇄를 사용하지 않습니다. PDF 저장은 가능합니다.
+queue = ""
 
 [server]
 host = "127.0.0.1"

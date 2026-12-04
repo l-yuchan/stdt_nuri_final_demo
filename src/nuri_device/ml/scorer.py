@@ -1,6 +1,6 @@
 """Area scoring: the nuri-mvp artifact, used as-is.
 
-The scorer returns the whole contract dict from ``nuri_mvp.Predictor`` so the
+The scorer returns the whole contract dict from the bundled Predictor so the
 UI and the loop log can show exactly what the model said, including its
 confidence fields. No re-ranking happens here.
 """
@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from nuri_mvp import Predictor
+from nuri_mvp.pipeline import Predictor
 
 
 class AreaScorer:

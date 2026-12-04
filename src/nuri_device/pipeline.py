@@ -16,11 +16,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from nuri_mvp.text import split_observations
-
 from nuri_device.config import AppConfig, load_config
 from nuri_device.hardware import Hardware, HardwareError, build_hardware
 from nuri_device.ml import AreaScorer, Catalog, Exhibit, IndicatorBank, IndicatorExtractor
+from nuri_mvp.text import split_observations
 
 LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = "1.0"

@@ -18,7 +18,6 @@ from nuri_device.config import (
 from nuri_device.pipeline import Pipeline
 
 DATA_DIR = PROJECT_ROOT / "data"
-MODEL_DIR = PROJECT_ROOT.parent / "nuri-mvp" / "models"
 
 
 @pytest.fixture
@@ -30,7 +29,7 @@ def config(tmp_path: Path) -> AppConfig:
         led=LedConfig(backend="mock"),
         audio=AudioConfig(mic_backend="none", transcriber="none"),
         speaker=SpeakerConfig(backend="null", enabled=False),
-        ml=MlConfig(extractor="tfidf", model_dir=MODEL_DIR),
+        ml=MlConfig(extractor="tfidf"),
         server=ServerConfig(port=0),
     )
 
@@ -45,7 +44,7 @@ def session_pipeline(tmp_path_factory: pytest.TempPathFactory) -> Pipeline:
         led=LedConfig(backend="mock"),
         audio=AudioConfig(mic_backend="none", transcriber="none"),
         speaker=SpeakerConfig(backend="null", enabled=False),
-        ml=MlConfig(extractor="tfidf", model_dir=MODEL_DIR),
+        ml=MlConfig(extractor="tfidf"),
         server=ServerConfig(port=0),
     )
     return Pipeline.build(settings)

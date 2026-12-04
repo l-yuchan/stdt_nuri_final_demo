@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>누리 가이드 · 운영자 설정</title>
+  <link rel="stylesheet" href="/static/admin.css">
+  <script src="/static/camera_preferences.js" defer></script>
+  <script src="/static/admin.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-heading">
+      <p class="eyebrow">누리 가이드 · 이 기기 전용</p>
+      <h1>운영자 설정</h1>
+      <p>면담 화면에 사용하는 장치를 설정하고 연결 상태를 확인합니다.</p>
+    </header>
+
+    <section aria-labelledby="boot-heading">
+      <header class="section-heading">
+        <h2 id="boot-heading">시작 시 적용하는 장치 설정</h2>
+        <p>저장한 설정은 이 실행 환경에만 적용됩니다. 키오스크 서버를 다시 시작한 뒤 이 페이지를 새로고침해 주세요.</p>
+      </header>
+      <p id="restart-status" class="notice" role="status">설정을 불러오는 중입니다.</p>
+      <details id="active-details" hidden>
+        <summary>현재 적용 중인 설정 보기</summary>
+        <dl id="active-settings" class="active-list"></dl>
+      </details>
+      <form id="device-form" autocomplete="off">
+        <fieldset id="device-fields" disabled>
+          <legend class="sr-only">다음 실행에 적용할 설정</legend>
+          <h3>안내도 LED</h3>
+          <div class="fields">
+            <label>LED 모드
+              <select id="led-backend">
+                <option value="mock">실제 LED 제어 안 함</option>
+                <option value="arduino">Arduino 보드 사용</option>
+              </select>
+            </label>
+            <label>LED 배선 CSV 경로
+              <input id="led-wiring" type="text" maxlength="1024" aria-describedby="wiring-help" spellcheck="false">
+              <small id="wiring-help">프로젝트 기준 상대 경로 또는 이 기기의 절대 경로를 입력합니다. 비우면 LED에 연결할 활동이 없습니다. 열 이름: <code>activity_id,board,pin</code></small>
+            </label>
+          </div>
+          <h3>음성 입력</h3>
+          <div class="fields">
+            <label>마이크 사용
+              <select id="mic-backend">
+                <option value="none">사용 안 함</option>
+                <option value="sounddevice">마이크 사용 (sounddevice)</option>
+              </select>
+            </label>
+            <label>마이크 이름 또는 번호
+              <input id="mic-input" type="text" maxlength="1024" placeholder="자동 선택" aria-describedby="mic-help" spellcheck="false">
+              <small id="mic-help">PortAudio 입력 장치 이름의 일부나 0부터 시작하는 번호를 입력합니다. 비우면 자동으로 선택합니다.</small>
+            </label>
+            <label>음성 인식 방식
+              <select id="transcriber">
+                <option value="none">사용 안 함</option>
+                <option value="faster_whisper">faster-whisper</option>
+                <option value="whisper_cli">로컬 Whisper CLI</option>
+              </select>
+            </label>
+            <label>Whisper 모델 이름 또는 폴더
+              <input id="whisper-model" type="text" maxlength="1024" required placeholder="small" aria-describedby="model-help" spellcheck="false">
+              <small id="model-help">faster-whisper에서 사용합니다. 로컬 폴더를 지정하거나 모델 이름을 입력합니다. 로컬 Whisper CLI에 쓰는 실행 파일과 모델은 별도로 준비합니다.</small>
+            </label>
+            <label>faster-whisper 언어 코드
+              <input id="voice-language" type="text" maxlength="3" pattern="[a-z]{2,3}" required spellcheck="false">
+            </label>
+            <label>마이크 샘플링 속도 (Hz)
+              <input id="voice-rate" type="number" min="8000" max="192000" step="1" required>
+            </label>
+            <label>최대 녹음 시간 (초)
+              <input id="voice-seconds" type="number" min="0.01" max="300" step="any" required>
+            </label>
+          </div>
+          <h3>영수증 프린터</h3>
+          <div class="fields">
+            <label>Windows 프린터 대기열
+              <select id="print-queue" aria-describedby="queue-status"><option value="">실물 인쇄 안 함 (PDF만 사용)</option></select>
+            </label>
+          </div>
+          <div class="actions">
+            <button id="rescan-queues" type="button">프린터 목록 다시 검색</button>
+            <p id="queue-status" role="status"></p>
+          </div>
+          <div class="actions save-actions">
+            <button class="primary" type="submit">다음 실행에 적용할 설정 저장</button>
+            <p id="save-status" role="status"></p>
+          </div>
+        </fieldset>
+      </form>
+    </section>
+
+    <section aria-labelledby="camera-heading">
+      <header class="section-heading">
+        <h2 id="camera-heading">QR 웹캠</h2>
+        <p>선택한 카메라는 이 브라우저에 저장되며 바로 적용됩니다. 권한을 허용한 뒤 연결된 카메라를 선택하세요.</p>
+      </header>
+      <div class="fields">
+        <label>QR 스캔에 사용할 카메라
+          <select id="camera-device" disabled><option value="">브라우저 기본 카메라</option></select>
+        </label>
+      </div>
+      <div class="actions">
+        <button id="rescan-cameras" type="button" disabled>카메라 검색</button>
+        <p id="camera-status" role="status"></p>
+      </div>
+    </section>
+
+    <section aria-labelledby="arduino-heading">
+      <header class="section-heading">
+        <h2 id="arduino-heading">Arduino USB 포트 및 LED 진단</h2>
+        <p>USB 포트 배정은 이 실행 환경에 저장되며 바로 적용됩니다.</p>
+      </header>
+      <p id="arduino-status" class="notice" role="status">LED 모드를 확인하는 중입니다.</p>
+      <div id="arduino-controls" hidden>
+        <form id="arduino-form" autocomplete="off">
+          <div class="port-grid">
+            <label>보드 A <select id="port-a" disabled><option value="">배정 안 함</option></select></label>
+            <label>보드 B <select id="port-b" disabled><option value="">배정 안 함</option></select></label>
+            <label>보드 C <select id="port-c" disabled><option value="">배정 안 함</option></select></label>
+            <label>보드 D <select id="port-d" disabled><option value="">배정 안 함</option></select></label>
+          </div>
+          <div class="actions">
+            <button id="rescan-ports" type="button">USB 포트 다시 검색</button>
+            <button id="save-ports" class="primary" type="submit" disabled>USB 포트 배정 저장</button>
+            <p id="port-status" role="status"></p>
+          </div>
+        </form>
+        <h3>LED 보드 연결 상태</h3>
+        <p>보드가 보고한 상태입니다. 실제 점등 여부는 보드에서 직접 확인해 주세요.</p>
+        <ul id="led-boards" class="port-grid board-list inlined" aria-label="LED 보드별 상태" role="list"></ul>
+        <div class="actions">
+          <button id="reconnect-led" type="button">LED 보드 다시 연결</button>
+          <p id="led-status" role="status"></p>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="shortcuts-heading">
+      <header class="section-heading">
+        <h2 id="shortcuts-heading">키오스크 단축키</h2>
+      </header>
+      <dl class="shortcuts">
+        <div><dt><kbd>Enter</kbd></dt><dd>면담 시작 / 답변 확정. 빈 답변은 건너뛰고, 모든 답변을 비워서는 완료할 수 없습니다.</dd></div>
+        <div><dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>답변에 줄바꿈 넣기</dd></div>
+        <div><dt><kbd>Alt</kbd> + <kbd>↑</kbd></dt><dd>이전 질문으로 이동</dd></div>
+        <div><dt><kbd>F2</kbd></dt><dd>녹음 시작 / 중지</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>녹음이나 QR 읽기 취소 / 시작 화면으로 돌아가기</dd></div>
+        <div><dt><kbd>F4</kbd></dt><dd>웹캠으로 이전 영수증의 QR 읽기</dd></div>
+        <div><dt><kbd>Shift</kbd> + <kbd>F4</kbd></dt><dd>QR 이미지 파일 선택</dd></div>
+        <div><dt><kbd>F8</kbd></dt><dd>결과 영수증 인쇄</dd></div>
+        <div><dt><kbd>Shift</kbd> + <kbd>F8</kbd></dt><dd>결과 영수증을 PDF로 저장</dd></div>
+      </dl>
+    </section>
+  </main>
+</body>
+</html>

@@ -16,8 +16,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from serial.tools import list_ports
 
 from nuri_device.config import AppConfig
@@ -25,6 +26,13 @@ from nuri_device.ml.scorer import AreaScorer
 from nuri_device.server import demo
 from nuri_device.server.demo import create_demo_app
 from nuri_device.server.demo_receipts import SavedReceipt
+from nuri_device.server.receipt_printer import ReceiptPrinter, ReceiptPrintError
+
+
+def _local_client(config: AppConfig) -> TestClient:
+    return TestClient(
+        create_demo_app(config), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)
+    )
 
 
 def _start(client: TestClient, kind: str = "interview") -> str:
@@ -76,14 +84,14 @@ def test_software_demo_cannot_scan_or_assign_arduino_ports(
     monkeypatch.setattr(list_ports, "comports", unexpected_scan)
     endpoint = "/api/demo/arduino-ports"
     assignments = {"A": "COM3", "B": None, "C": None, "D": None}
-    with TestClient(create_demo_app(config)) as client:
+    with _local_client(config) as client:
         catalog = client.get("/api/demo").json()
         assert catalog["arduino"] is False
         assert catalog.keys().isdisjoint({"layout", "exhibits"})
         assert client.get(endpoint).status_code == 404
         assert client.put(endpoint, json={"assignments": assignments}).status_code == 404
-        assert client.get("/api/demo/led").json()["backend"] == "mock"
-        assert client.post("/api/demo/led/reconnect").status_code == 200
+        assert client.get("/api/admin/led").json()["backend"] == "mock"
+        assert client.post("/api/admin/led/reconnect").status_code == 200
 
 
 def test_arduino_demo_exposes_port_assignments(
@@ -92,7 +100,7 @@ def test_arduino_demo_exposes_port_assignments(
     config = replace(config, led=replace(config.led, backend="arduino"))
     port = {"device": "COM3", "description": "USB Serial"}
     monkeypatch.setattr(list_ports, "comports", lambda: [SimpleNamespace(**port)])
-    with TestClient(create_demo_app(config)) as client:
+    with _local_client(config) as client:
         assert client.get("/api/demo").json()["arduino"] is True
         response = client.get("/api/demo/arduino-ports")
         assert response.status_code == 200
@@ -103,15 +111,22 @@ def test_arduino_demo_exposes_port_assignments(
 
 
 def test_interview_uses_the_shipped_model_and_official_art(config: AppConfig) -> None:
-    example = config.ml.model_dir.parent / "examples" / "inputs" / "parent_01_art.txt"
-    first, second, third, fourth = example.read_text(encoding="utf-8").splitlines()
+    answer = (
+        "상상나라에 가서 아이가 벽에 걸린 그림 앞에서 한참 서 있었습니다.\n"
+        '"이거 왜 이렇게 반짝여?" 하고 계속 물어보더니, 손으로 허공에 동그라미를 '
+        "그리며 따라 그렸습니다."
+    )
+    followup = (
+        "집에 와서는 색종이를 오려서 같은 모양을 만들고, 테이프로 벽에 붙이면서 "
+        '"여기는 노란색이야" 하고 말했습니다.\n'
+        "물감을 섞다가 색이 변하는 걸 보고 깜짝 놀라서 저를 불렀습니다."
+    )
     with TestClient(create_demo_app(config)) as client:
-        answer = f"{first}\n{second}"
         result = _submit(
             client,
             ("Q1", answer),
             ("Q2", None),
-            ("Q3", f"{third}\n{fourth}"),
+            ("Q3", followup),
         )
         assert result.status_code == 200
         assert result.headers["cache-control"] == "no-store"
@@ -124,14 +139,15 @@ def test_interview_uses_the_shipped_model_and_official_art(config: AppConfig) ->
         assert artwork.startswith(b"\xff\xd8")
         assert artwork == client.get("/static/sangsangi/15.jpg").content
         assert payload["character"]["art_version"] == sha256(artwork).hexdigest()
-        recommendation = payload["recommendation"]
-        assert recommendation["provisional"]
-        assert recommendation["primary"]["title"] == "알록달록 물총 그림"
-        assert [activity["id"] for activity in recommendation["secondary"]] == [10, 9]
+        prefix, encoded = payload["character"]["silhouette_url"].split(",", 1)
+        assert prefix == "data:image/png;base64"
+        assert b64decode(encoded, validate=True) == client.get("/static/silhouettes/15.png").content
+        activities = payload["recommendation"]["activities"]
+        assert [item["id"] for item in activities] == [7, 10, 9, 3, 12]
+        assert activities[0]["title"] == "알록달록 물총 그림"
+        assert [item["floor"] for item in activities] == [1] * 5
+        assert "layout" not in payload
         assert answer not in result.text
-        assert payload["layout"] == json.loads(
-            (config.data_dir / "floor1_layout.json").read_bytes()
-        )
         assert payload["ticket"]["qr_image_url"].startswith("data:image/svg+xml;base64,")
         assert payload["led_unavailable"] == []
 
@@ -196,10 +212,10 @@ def test_offline_board_does_not_hide_result_or_claim_a_light(
         lambda _runs: ({"A": None, "B": "COM24", "C": "COM6", "D": None}, set()),
     )
     monkeypatch.setattr(AreaScorer, "score", _art_score)
-    with TestClient(create_demo_app(config)) as client:
-        leds = client.post("/api/demo/led/reconnect").json()
+    with _local_client(config) as client:
+        leds = client.post("/api/admin/led/reconnect").json()
         assert leds["boards"]["B"]["state"] == "offline"
-        rejected = client.post("/api/demo/led/identify/B")
+        rejected = client.post("/api/admin/led/identify/B")
         assert rejected.status_code == 409
         session_id = _start(client)
         response = _scene(client, session_id)
@@ -207,7 +223,7 @@ def test_offline_board_does_not_hide_result_or_claim_a_light(
         result = response.json()
         assert result["character"]["name"] == "라라상상이"
         assert result["led"]["states"] == {}
-        assert result["led"]["unmapped"] == [3]
+        assert result["led"]["unmapped"] == [3, 11, 15]
         cleared = _reset(client, session_id)
         assert cleared["applied"]
         assert cleared["led"]["unmapped"] == []
@@ -229,7 +245,7 @@ def test_delayed_score_cannot_save_or_replace_the_scene(
         pytest.fail("A stale session must not run the model")
 
     monkeypatch.setattr(AreaScorer, "score", score)
-    with TestClient(create_demo_app(config)) as client, ThreadPoolExecutor(1) as executor:
+    with _local_client(config) as client, ThreadPoolExecutor(1) as executor:
         first = _start(client)
         future = executor.submit(_scene, client, first, "첫 면담")
         try:
@@ -239,7 +255,7 @@ def test_delayed_score_cannot_save_or_replace_the_scene(
                 result = _scene(client, second, "다음 면담")
                 assert result.status_code == 200
                 expected_led = result.json()["led"]
-                assert expected_led["unmapped"] == [1, 11, 15]
+                assert expected_led["unmapped"] == [1, 4, 11, 13, 15]
                 assert _reset(client, first) == {"applied": False, "led": expected_led}
             else:
                 cleared = _reset(client, first)
@@ -251,7 +267,7 @@ def test_delayed_score_cannot_save_or_replace_the_scene(
 
         assert future.result(timeout=5).status_code == 409
         assert _scene(client, first).status_code == 409
-        assert client.get("/api/demo/led").json() == expected_led
+        assert client.get("/api/admin/led").json() == expected_led
         if not replace_owner:
             assert _reset(client, first) == {"applied": True, "led": expected_led}
 
@@ -277,11 +293,11 @@ def test_reset_of_pending_replay_wins_against_a_delayed_load(
 
     monkeypatch.setattr(AreaScorer, "score", _art_score)
     monkeypatch.setattr(demo.ReceiptStore, "load", load)
-    with TestClient(create_demo_app(config)) as client, ThreadPoolExecutor(1) as executor:
+    with _local_client(config) as client, ThreadPoolExecutor(1) as executor:
         result = _scene(client, _start(client))
         assert result.status_code == 200
         owner = _start(client)
-        cleared = client.get("/api/demo/led").json()
+        cleared = client.get("/api/admin/led").json()
         assert cleared["unmapped"] == []
         pending = _start(client, "replay")
         future = executor.submit(_replay, client, pending, result.json()["ticket"]["code"])
@@ -291,11 +307,11 @@ def test_reset_of_pending_replay_wins_against_a_delayed_load(
         finally:
             release.set()
         assert future.result(timeout=5).status_code == 409
-        assert client.get("/api/demo/led").json() == cleared
+        assert client.get("/api/admin/led").json() == cleared
         assert _reset(client, owner)["applied"]
 
 
-def test_replay_restores_saved_art_layout_and_only_unchanged_routes(
+def test_replay_restores_saved_art_activities_and_only_unchanged_routes(
     config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(AreaScorer, "score", _art_score)
@@ -310,16 +326,18 @@ def test_replay_restores_saved_art_layout_and_only_unchanged_routes(
     wiring.write_text("activity_id,board,pin\n12,C,D3\n7,B,D8\n3,A,D2\n", encoding="utf-8")
     data_dir = tmp_path / "data"
     copytree(config.data_dir, data_dir)
-    layout_path = data_dir / "floor1_layout.json"
-    layout = json.loads(layout_path.read_bytes())
-    layout["spots"][0]["x"] += 100
-    layout_path.write_text(json.dumps(layout), encoding="utf-8")
+    exhibits_path = data_dir / "exhibits.json"
+    exhibits = json.loads(exhibits_path.read_bytes())
+    exhibits["exhibits"][11]["floor"] = 2
+    exhibits_path.write_text(json.dumps(exhibits), encoding="utf-8")
     recommendations = data_dir / "demo_recommendations.json"
     activities = json.loads(recommendations.read_bytes())
-    activities["activities_by_character"]["07"] = [1, 2]
+    activities["activities_by_character"]["07"] = [1, 2, 4, 5, 6]
     recommendations.write_text(json.dumps(activities), encoding="utf-8")
     static = tmp_path / "static"
     copytree(demo.STATIC_DIR / "sangsangi", static / "sangsangi")
+    copytree(demo.STATIC_DIR / "silhouettes", static / "silhouettes")
+    copyfile(static / "silhouettes" / "08.png", static / "silhouettes" / "07.png")
     copyfile(static / "sangsangi" / "08.jpg", static / "sangsangi" / "07.jpg")
     monkeypatch.setattr(demo, "STATIC_DIR", static)
 
@@ -342,10 +360,10 @@ def test_replay_restores_saved_art_layout_and_only_unchanged_routes(
         assert result.status_code == 200
         assert result.headers["cache-control"] == "no-store"
         replayed = result.json()
-        for field in ("character", "recommendation", "layout", "ticket"):
+        for field in ("character", "recommendation", "ticket"):
             assert replayed[field] == saved[field]
         assert replayed["led_unavailable"] == [3, 12]
-        assert applied == [{7: 2}]
+        assert applied == [{7: 2, 11: 2, 15: 2}]
         assert _reset(client, session)["applied"]
 
 
@@ -360,7 +378,7 @@ def test_rejected_replay_preserves_the_previous_owner_and_scene(
     receipt_store = demo.ReceiptStore
     monkeypatch.setattr(demo, "ReceiptStore", lambda path: receipt_store(path, clock=lambda: now))
     monkeypatch.setattr(AreaScorer, "score", _art_score)
-    with TestClient(create_demo_app(config)) as client:
+    with _local_client(config) as client:
         owner = _start(client)
         result = _scene(client, owner)
         assert result.status_code == 200
@@ -382,12 +400,12 @@ def test_rejected_replay_preserves_the_previous_owner_and_scene(
             database.mkdir()
 
         pending = _start(client, "replay")
-        assert client.get("/api/demo/led").json() == scene["led"]
+        assert client.get("/api/admin/led").json() == scene["led"]
         rejected = _replay(client, pending, code)
         assert rejected.status_code == status
         assert rejected.headers["cache-control"] == "no-store"
         assert code not in rejected.text
-        assert client.get("/api/demo/led").json() == scene["led"]
+        assert client.get("/api/admin/led").json() == scene["led"]
         assert _reset(client, owner)["applied"]
 
 
@@ -402,7 +420,7 @@ def test_receipt_write_failure_keeps_interview_result_and_leds(
         payload = result.json()
         assert payload["ticket"] is None
         assert payload["character"]["id"] == "07"
-        assert payload["led"]["unmapped"] == [3, 7, 12]
+        assert payload["led"]["unmapped"] == [3, 7, 11, 12, 15]
 
 
 def test_duplicate_physical_route_stops_startup(config: AppConfig, tmp_path: Path) -> None:
@@ -419,3 +437,123 @@ def test_cross_origin_page_cannot_start_capture(config: AppConfig) -> None:
             "/api/demo/voice/start", headers={"Origin": "https://different.example"}
         )
         assert response.status_code == 403
+
+
+@pytest.fixture
+def print_app(config: AppConfig, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    monkeypatch.setattr(demo, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(AreaScorer, "score", _art_score)
+    config = replace(config, printing=replace(config.printing, queue="Receipt queue"))
+    return create_demo_app(config)
+
+
+def test_print_retries_the_same_saved_snapshot_and_rejects_stale_results(
+    print_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    submissions: list[SavedReceipt] = []
+
+    def submit(_printer: ReceiptPrinter, receipt: SavedReceipt) -> int:
+        submissions.append(receipt)
+        if len(submissions) == 1:
+            raise ReceiptPrintError("용지를 확인해 주세요.")
+        return 42
+
+    monkeypatch.setattr(ReceiptPrinter, "submit", submit)
+    with TestClient(print_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        owner = _start(client)
+        original = _scene(client, owner).json()
+        assert original["print_queue"] == "Receipt queue"
+        action = {"session_id": owner, "code": original["ticket"]["code"]}
+        mismatch = dict(action, code="NURI1:" + "A" * 32)
+        assert client.post("/api/demo/print", json=mismatch).status_code == 409
+        assert not submissions
+
+        failure = client.post("/api/demo/print", json=action)
+        assert failure.status_code == 503
+        assert failure.json()["detail"] == "용지를 확인해 주세요."
+        accepted = client.post("/api/demo/print", json=action)
+        assert accepted.status_code == 202
+        assert accepted.json() == {"job_id": 42}
+        assert [receipt.code for receipt in submissions] == [action["code"]] * 2
+        for receipt in submissions:
+            assert receipt.display == {key: original[key] for key in receipt.display}
+
+        replay = _start(client, "replay")
+        assert _replay(client, replay, action["code"]).status_code == 200
+        assert client.post("/api/demo/print", json=action).status_code == 409
+        action["session_id"] = replay
+        accepted = client.post("/api/demo/print", json=action)
+        assert accepted.status_code == 202
+        assert submissions[-1] == submissions[0]
+        assert _reset(client, replay)["applied"]
+        assert client.post("/api/demo/print", json=action).status_code == 409
+        assert len(submissions) == 3
+
+
+def test_print_does_not_spool_a_duplicate_while_the_queue_is_busy(
+    print_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release = Event(), Event()
+
+    def submit(_printer: ReceiptPrinter, _receipt: SavedReceipt) -> int:
+        entered.set()
+        assert release.wait(3)
+        return 71
+
+    monkeypatch.setattr(ReceiptPrinter, "submit", submit)
+    with (
+        TestClient(print_app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        owner = _start(client)
+        original = _scene(client, owner).json()
+        action = {"session_id": owner, "code": original["ticket"]["code"]}
+        pending = executor.submit(client.post, "/api/demo/print", json=action)
+        try:
+            assert entered.wait(3)
+            assert client.post("/api/demo/print", json=action).status_code == 409
+            assert _reset(client, owner)["applied"]
+        finally:
+            release.set()
+        assert pending.result(timeout=3).json() == {"job_id": 71}
+
+
+@pytest.mark.parametrize(
+    ("base_url", "peer", "origin"),
+    [
+        ("http://kiosk.example", "127.0.0.1", None),
+        ("http://localhost", "192.0.2.1", None),
+        ("http://localhost", "127.0.0.1", "https://different.example"),
+    ],
+)
+def test_print_endpoint_is_limited_to_the_local_kiosk(
+    print_app: FastAPI, base_url: str, peer: str, origin: str | None
+) -> None:
+    with TestClient(print_app, base_url=base_url, client=(peer, 50000)) as client:
+        owner = _start(client)
+        scene = _scene(client, owner).json()
+        if origin is None:
+            assert scene["print_queue"] is None
+        response = client.post(
+            "/api/demo/print",
+            json={"session_id": owner, "code": scene["ticket"]["code"]},
+            headers={"Origin": origin} if origin is not None else None,
+        )
+        assert response.status_code == 403
+
+
+def test_print_without_a_configured_queue_keeps_the_pdf_ticket(
+    config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AreaScorer, "score", _art_score)
+    app = create_demo_app(config)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        owner = _start(client)
+        result = _scene(client, owner).json()
+        ticket = result["ticket"]
+        assert result["print_queue"] is None
+        assert ticket["qr_image_url"].startswith("data:image/svg+xml;base64,")
+        response = client.post(
+            "/api/demo/print", json={"session_id": owner, "code": ticket["code"]}
+        )
+        assert response.status_code == 503

@@ -1,5 +1,30 @@
 "use strict";
 
+function isDemoTicketCode(code) {
+  return code.length === 38 && /^NURI1:[A-Za-z0-9_-]{32}$/.test(code);
+}
+
+function createDemoQrReader(maxSide, video = false) {
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+  if (!context) throw new Error("이 브라우저에서는 QR 코드를 읽을 수 없습니다.");
+  const options = { inversionAttempts: video ? "dontInvert" : "attemptBoth" };
+  return (source, width, height) => {
+    const scale = Math.min(1, maxSide / Math.max(width, height));
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    if (!video) {
+      context.fillStyle = "white";
+      context.fillRect(0, 0, w, h);
+    }
+    context.drawImage(source, 0, 0, w, h);
+    const pixels = context.getImageData(0, 0, w, h);
+    return jsQR(pixels.data, w, h, options)?.data;
+  };
+}
+
 async function readDemoTicketImage(file) {
   if (!file || file.size === 0) {
     throw new Error("QR 코드가 담긴 이미지 파일을 선택해 주세요.");
@@ -37,17 +62,8 @@ async function readDemoTicketImage(file) {
       throw new Error("이미지 해상도가 너무 높습니다. QR 부분만 잘라 다시 선택해 주세요.");
     }
 
-    const scale = Math.min(1, 2048 / Math.max(width, height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
     try {
-      const context = canvas.getContext("2d", { alpha: false });
-      context.fillStyle = "white";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-      code = jsQR(pixels.data, pixels.width, pixels.height)?.data;
+      code = createDemoQrReader(2048)(bitmap, width, height);
     } catch {
       throw new Error(imageError);
     }
@@ -58,7 +74,7 @@ async function readDemoTicketImage(file) {
   if (code === undefined) {
     throw new Error("QR 코드를 찾지 못했습니다. QR 전체와 흰 여백이 보이도록 다시 캡처해 주세요.");
   }
-  if (code.length !== 38 || !/^NURI1:[A-Za-z0-9_-]{32}$/.test(code)) {
+  if (!isDemoTicketCode(code)) {
     throw new Error("누리 가이드 영수증 QR 코드가 아닙니다.");
   }
   return code;
