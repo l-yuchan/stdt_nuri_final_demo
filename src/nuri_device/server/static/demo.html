@@ -18,6 +18,14 @@
   <main class="kiosk">
     <section id="start-screen" aria-labelledby="start-title">
       <h1 id="start-title" tabindex="-1">상상이 만나기</h1>
+      <p class="start-instructions">시작 버튼을 눌러 아이의 성향과 추천 체험을 검사할 수 있습니다.</p>
+      <button id="start-interview" type="button">시작</button>
+      <p class="ticket-instructions">이전 검사 결과를 보려면 티켓의 QR 코드를 카메라에 보여 주세요.</p>
+      <p id="camera-status" class="feedback" role="status"></p>
+      <div class="ticket-actions">
+        <button id="camera-retry" type="button" hidden>카메라 다시 연결</button>
+        <button id="pick-ticket-image" type="button">QR 이미지 파일 선택</button>
+      </div>
       <p id="start-error" class="feedback error" role="alert"></p>
       <input id="ticket-image" type="file" accept="image/*" hidden>
     </section>
@@ -45,12 +53,7 @@
     </section>
   </main>
 
-  <dialog id="camera-dialog" aria-labelledby="camera-heading">
-    <h2 id="camera-heading">웹캠으로 QR 읽기</h2>
-    <video id="camera-preview" aria-label="QR 카메라 미리보기" autoplay muted playsinline></video>
-    <p id="camera-scan-status" class="feedback" role="status"></p>
-    <button id="cancel-camera" type="button" autofocus>취소</button>
-  </dialog>
+  <video id="camera-preview" autoplay muted playsinline hidden></video>
   <section id="receipt-sheet" hidden></section>
 </body>
 </html>

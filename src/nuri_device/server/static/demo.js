@@ -6,7 +6,6 @@ const screens = Object.fromEntries(["start", "question", "busy", "result"].map((
 const answer = $("answer");
 const ticketImage = $("ticket-image");
 const pdf = $("print-ticket");
-const cameraDialog = $("camera-dialog");
 const startError = $("start-error");
 const answerError = $("answer-error");
 const voiceStatus = $("voice-status");
@@ -80,6 +79,23 @@ function canEnter() {
   return pageActive && screen === "start" && entry === null && !openingSession;
 }
 
+function startCamera() {
+  demoCamera.start({
+    onTicket(code) {
+      if (!canEnter()) return false;
+      void enterSession(() => code);
+      return true;
+    },
+    onPresence() {
+      if (!canEnter()) return false;
+      void requestJSON("/presence", "POST").catch((error) => {
+        if (canEnter() && error.status === 503) startError.textContent = error.message;
+      });
+      return true;
+    },
+  });
+}
+
 async function openSession(operation, kind) {
   // Serialize session creation even when the visitor abandons the pending request.
   openingSession = true;
@@ -127,15 +143,12 @@ async function enterSession(readCode) {
     if (entry !== operation) return;
     cancelSession(operation.id);
     if (decoding && error instanceof Error) startError.textContent = error.message;
-    else if (loading) startError.textContent = "질문을 불러오지 못했습니다. Enter로 다시 시도해 주세요.";
-    else if (!replay) startError.textContent = "면담을 시작하지 못했습니다. Enter로 다시 시도해 주세요.";
+    else if (loading) startError.textContent = "질문을 불러오지 못했습니다. 시작 버튼을 눌러 다시 시도해 주세요.";
+    else if (!replay) startError.textContent = "검사를 시작하지 못했습니다. 시작 버튼을 눌러 다시 시도해 주세요.";
     else if (error.status === 404) startError.textContent = "티켓이 만료되었거나 없습니다. 다른 티켓을 읽어 주세요.";
     else startError.textContent = "티켓을 불러오지 못했습니다. QR을 다시 읽어 주세요.";
   } finally {
-    if (entry === operation) {
-      entry = null;
-      if (screen === "start") $("start-title").focus();
-    }
+    if (entry === operation) entry = null;
   }
 }
 
@@ -257,7 +270,7 @@ async function startVoice() {
     if (take !== candidate) return;
     releaseTake();
     if (!candidate.cancelRequested) voiceError.textContent = error instanceof RequestError && error.status === 409
-      ? "이전 녹음을 처리 중입니다. 잠시 후 다시 녹음해 주세요."
+      ? error.message || "이전 녹음을 처리 중입니다. 잠시 후 다시 녹음해 주세요."
       : "녹음하지 못했습니다. 마이크를 확인하거나 키보드로 입력해 주세요.";
   }
 }
@@ -350,7 +363,6 @@ async function printReceipt() {
 }
 
 function leaveToStart(restoreFocus = true) {
-  demoCamera.stop();
   cancelSession(sessionId);
   if (entry && entry.id !== sessionId) cancelSession(entry.id);
   sessionId = entry = null;
@@ -371,6 +383,10 @@ function leaveToStart(restoreFocus = true) {
   showScreen("start", restoreFocus ? $("start-title") : null);
 }
 
+$("start-interview").addEventListener("click", () => void enterSession());
+$("pick-ticket-image").addEventListener("click", () => {
+  if (canEnter()) ticketImage.click();
+});
 ticketImage.addEventListener("change", () => {
   const file = ticketImage.files[0];
   ticketImage.value = "";
@@ -387,17 +403,18 @@ window.addEventListener("keydown", (event) => {
   if (!pageActive || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing) return;
   if (event.ctrlKey || event.metaKey) return;
   const { key, altKey, shiftKey } = event;
-  if (cameraDialog.open) {
-    if (key === "Escape" && event.repeat) event.preventDefault();
-    return;
-  }
 
   let command;
   if (altKey) {
     if (!shiftKey && key === "ArrowUp" && screen === "question" && canEditAnswer()) command = previousQuestion;
   } else if (key === "Enter" && !shiftKey) {
-    if (screen === "start") command = () => void enterSession();
-    else if (screen === "question") command = () => {
+    if (screen === "start") {
+      if (event.target instanceof HTMLButtonElement) {
+        if (event.repeat) event.preventDefault();
+        return;
+      }
+      command = () => void enterSession();
+    } else if (screen === "question") command = () => {
       if (refreshRequired) {
         catalog = null;
         leaveToStart();
@@ -417,10 +434,6 @@ window.addEventListener("keydown", (event) => {
       if (take?.phase === "recording") void finishVoice("stop");
       else if (!take) void startVoice();
     };
-  } else if (key === "F4" && screen === "start") {
-    command = shiftKey ? () => {
-      if (canEnter()) ticketImage.click();
-    } : () => void enterSession(demoCamera.read);
   } else if (key === "F8" && screen === "result") {
     command = shiftKey ? savePDF : printReceipt;
   }
@@ -431,10 +444,14 @@ window.addEventListener("keydown", (event) => {
 
 window.addEventListener("pagehide", () => {
   pageActive = false;
+  demoCamera.stop();
   leaveToStart(false);
 });
 window.addEventListener("pageshow", () => {
   if (pageActive) return;
   pageActive = true;
+  startCamera();
   $("start-title").focus();
 });
+
+startCamera();

@@ -8,7 +8,7 @@
 
 답변은 질문 순서대로 모아 내장 모델로 한 번 추론한다. `server/demo.py`가 영역 1·2위로 **확정 상상이**를 선택한 뒤 활동을 고른다. 키오스크 결과에는 상상이만 표시하며, 영수증에는 추천 활동과 층을 넣는다. QR 다시 보기는 저장된 결과를 불러오므로 모델을 다시 호출하지 않는다. [데이터 목록](../data/README.md) 참조.
 
-`[led] backend = "arduino"`에서는 `hardware/led_map.py`가 등록된 활동 배선을 A–D 슬롯으로 나눈다. 일부 보드가 응답하지 않아도 키오스크 결과를 유지한다. 설정과 장치 상태는 별도 운영자 화면에서 다룬다. [원본 배선표와 앱 입력의 차이](../data/README.md#실물-지도-배선)를 참고한다.
+`[led] backend = "arduino"`에서는 기본 CSV의 활동 배선을 A–D 포트로 나눕니다. 일부 보드가 응답하지 않아도 키오스크 결과를 유지합니다. 포트 배정과 장치 상태는 운영자 화면에서 다룹니다. [실물 지도 연결](../README.md#실물-지도-연결)을 참고하세요.
 
 ## 기존 프로토타입 흐름
 
@@ -37,7 +37,7 @@
 | 표면 | `server/` | HTTP, 정적 파일 | 하드웨어 |
 
 `pipeline.py`는 `LedOutput`, `Microphone`, `Transcriber`, `Speaker` 프로토콜만 본다.
-`pyserial`은 Arduino LED 어댑터와 USB 포트 설정 라우터에서 사용하므로 기본 의존성이다. `sounddevice`는 `voice` 추가 의존성으로, 마이크 수집과 Windows WAV 재생 경로에서 불러온다.
+`pyserial`은 하드웨어 계층의 Arduino 통신과 USB 포트 열거에 쓰이므로 기본 의존성입니다. `sounddevice`는 `voice` 추가 의존성으로, 마이크 수집과 Windows WAV 재생 경로에서 불러옵니다.
 
 ## 왜 이렇게 나눴나
 

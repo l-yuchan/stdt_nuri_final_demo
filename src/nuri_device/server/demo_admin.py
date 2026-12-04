@@ -17,7 +17,7 @@ from typing import Annotated, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from nuri_device.config import AppConfig
 
@@ -46,7 +46,6 @@ type _Text = Annotated[str, Field(pattern=r"^[^\x00-\x1f\x7f]*$", max_length=102
 
 class _LedSettings(_StrictSettings):
     backend: Literal["arduino", "mock"]
-    demo_wiring: _Text | None
 
 
 class _AudioSettings(_StrictSettings):
@@ -73,6 +72,8 @@ class _SettingsState(BaseModel):
     active: _DeviceSettings
     saved: _DeviceSettings
     restart_required: bool
+    led_wiring: str
+    led_protocol: Literal["nano18", "v2"]
 
 
 class _PrintQueues(BaseModel):
@@ -105,12 +106,8 @@ def _reject(status_code: int, message: str) -> NoReturn:
     raise HTTPException(status_code, message, headers=_ADMIN_HEADERS)
 
 
-def load_demo_wiring(
-    path: Path | None, activity_ids: Collection[int]
-) -> dict[int, tuple[str, int]]:
+def load_demo_wiring(path: Path, activity_ids: Collection[int]) -> dict[int, tuple[str, int]]:
     """Load verified activity-to-port routes; reject unknown or duplicate routes."""
-    if path is None:
-        return {}
     wiring: dict[int, tuple[str, int]] = {}
     claimed: set[tuple[str, int]] = set()
     with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -154,25 +151,6 @@ def _project_path(root: Path, value: str) -> Path:
     return path
 
 
-def _wiring_path(config: AppConfig, value: str | None) -> Path | None:
-    if not value:
-        return None
-    try:
-        path = _project_path(config.root, value)
-        if path.suffix.casefold() != ".csv" or not path.is_file():
-            raise ValueError("not a CSV file")
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise _SettingsError("LED 배선 경로는 이 기기에 있는 CSV 파일이어야 합니다.") from exc
-    exhibits = json.loads(config.exhibits_path.read_bytes())["exhibits"]
-    try:
-        load_demo_wiring(path, {item["id"] for item in exhibits})
-    except (OSError, ValueError, csv.Error) as exc:
-        raise _SettingsError(
-            "LED 배선 CSV의 activity_id, board, pin 열과 활동·보드·핀 값을 확인해 주세요."
-        ) from exc
-    return path
-
-
 def _model_location(root: Path, value: str) -> str:
     try:
         path = _project_path(root, value)
@@ -194,7 +172,6 @@ def _config_with_settings(config: AppConfig, settings: _DeviceSettings) -> AppCo
         led=replace(
             config.led,
             backend=settings.led.backend,
-            demo_wiring=_wiring_path(config, settings.led.demo_wiring),
         ),
         audio=replace(
             config.audio,
@@ -220,7 +197,6 @@ def _settings_from_config(config: AppConfig) -> _DeviceSettings:
     return _DeviceSettings(
         led=_LedSettings(
             backend="arduino" if led.backend == "arduino" else "mock",
-            demo_wiring=_display_path(led.demo_wiring, config.root) if led.demo_wiring else None,
         ),
         audio=_AudioSettings(
             mic_backend=audio.mic_backend,
@@ -240,7 +216,11 @@ def _read_settings(path: Path) -> _DeviceSettings | None:
         raw = path.read_bytes()
     except FileNotFoundError:
         return None
-    return _DeviceSettings.model_validate_json(raw)
+    payload = json.loads(raw)
+    # The former admin field must not override the boot wiring after upgrade.
+    if isinstance(payload, dict) and isinstance(payload.get("led"), dict):
+        payload["led"].pop("demo_wiring", None)
+    return _DeviceSettings.model_validate(payload)
 
 
 def apply_device_settings(config: AppConfig) -> AppConfig:
@@ -249,7 +229,7 @@ def apply_device_settings(config: AppConfig) -> AppConfig:
     try:
         settings = _read_settings(path)
         return config if settings is None else _config_with_settings(config, settings)
-    except (ValidationError, _SettingsError) as exc:
+    except ValueError as exc:
         raise ValueError(f"Invalid kiosk settings in {path}: {exc}") from exc
 
 
@@ -304,14 +284,18 @@ def admin_router(config: AppConfig, active: AppConfig) -> APIRouter:
         try:
             saved = _read_settings(path)
             return base_settings if saved is None else saved
-        except (OSError, ValidationError) as exc:
+        except (OSError, ValueError) as exc:
             _LOGGER.warning("Could not read kiosk settings", exc_info=exc)
             _reject(500, "저장된 장치 설정을 읽을 수 없습니다.")
 
     def state(saved: _DeviceSettings, response: Response) -> _SettingsState:
         response.headers.update(_ADMIN_HEADERS)
         return _SettingsState(
-            active=active_settings, saved=saved, restart_required=saved != active_settings
+            active=active_settings,
+            saved=saved,
+            restart_required=saved != active_settings,
+            led_wiring=_display_path(active.demo_wiring_path, active.root),
+            led_protocol=active.led.demo_protocol,
         )
 
     @router.get("/admin", response_class=FileResponse)

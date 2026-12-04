@@ -35,7 +35,7 @@ def test_receipt_survives_reopen_without_current_catalog_or_wiring(tmp_path: Pat
             "SELECT code, schema_version, payload FROM receipts"
         ).fetchone()
     assert code == ticket["code"]
-    assert version == 2
+    assert version == 3
     assert json.loads(payload) == {
         "display": display,
         "states": {"7": 1, "9": 2},
@@ -64,12 +64,18 @@ def test_unknown_and_expired_receipts_are_not_replayed(tmp_path: Path) -> None:
     assert store.load(ticket["code"]) is None
 
 
-def test_old_three_activity_ticket_is_not_replayed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [1, 2])
+def test_ticket_from_before_the_actual_floor_catalog_is_not_replayed(
+    tmp_path: Path, version: int
+) -> None:
     path = tmp_path / "receipts.sqlite3"
     store = ReceiptStore(path)
-    ticket = store.save({"recommendation": {"primary": {"id": 7}}}, {}, {})
+    activities = [{"id": 7, "title": "알록달록 물총 그림", "floor": 1}]
+    ticket = store.save({"recommendation": {"activities": activities}}, {}, {})
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("UPDATE receipts SET schema_version = 1 WHERE code = ?", (ticket["code"],))
+        db.execute(
+            "UPDATE receipts SET schema_version = ? WHERE code = ?", (version, ticket["code"])
+        )
     assert store.load(ticket["code"]) is None
 
 

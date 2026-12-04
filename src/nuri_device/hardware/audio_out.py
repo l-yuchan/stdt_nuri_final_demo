@@ -17,6 +17,7 @@ import sys
 import wave
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from nuri_device.hardware.base import HardwareError
@@ -38,7 +39,7 @@ class SapiSpeaker:
 
     def __init__(
         self,
-        output_dir: Path,
+        output_dir: Path | None,
         voice: str = DEFAULT_VOICE,
         device: str | int | None = None,
     ) -> None:
@@ -51,6 +52,12 @@ class SapiSpeaker:
         return "sapi"
 
     def speak(self, text: str) -> Path | None:
+        if self._output_dir is None:
+            with TemporaryDirectory(prefix="nuri-tts-") as directory:
+                path = Path(directory) / "guide.wav"
+                _write_sapi_wav(path, text, self._voice)
+                _play_wav(path, self._device_request)
+            return None
         self._output_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S-%f")
         path = self._output_dir / f"tts-{stamp}.wav"
@@ -135,7 +142,7 @@ class NullSpeaker:
 
 
 def detect_speaker(
-    output_dir: Path, device: str | int | None = None
+    output_dir: Path | None, device: str | int | None = None
 ) -> SapiSpeaker | EspeakSpeaker | NullSpeaker:
     """Pick the speaker available on this platform."""
     if sys.platform == "win32":

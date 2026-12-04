@@ -7,6 +7,7 @@ is the only place that imports ``serial``.
 
 from __future__ import annotations
 
+import re
 import time
 from contextlib import suppress
 from typing import Any
@@ -32,6 +33,14 @@ def find_arduino_port() -> str | None:
         if port.vid == 0x2341 or "Arduino" in (port.description or ""):
             return port.device
     return None
+
+
+def list_serial_ports() -> list[tuple[str, str]]:
+    """List serial port names and descriptions in selection order."""
+    return [
+        (port.device, port.description or port.device)
+        for port in sorted(list_ports.comports(), key=lambda port: port.device)
+    ]
 
 
 class ArduinoLed:
@@ -213,3 +222,116 @@ class ArduinoLed:
                 return line
         message = f"no accepted reply to {command!r} within {self._timeout}s"
         raise HardwareError(message)
+
+
+class Nano18Led:
+    """Drive the WhichPing Nano18 firmware already used by the LED tester."""
+
+    MAX_ACTIVE = 3
+    WATCHDOG_S = 10.0
+    _READY = "WP READY NANO18 V1"
+    _MASK = re.compile(r"[0-9A-Fa-f]{1,5}")
+
+    def __init__(self, connection: serial.Serial, timeout: float) -> None:
+        self._connection = connection
+        self._timeout = timeout
+        self._seq = 0
+        self._partial = bytearray()
+
+    @classmethod
+    def connect(cls, port: str, baudrate: int, timeout: float) -> Nano18Led:
+        """Wait through USB reset, verify the firmware, and require all-off ACK."""
+        try:
+            connection = serial.Serial(port, baudrate=baudrate, timeout=0.1, write_timeout=timeout)
+        except OSError as error:
+            raise HardwareError(f"cannot open {port}: {error}") from error
+        board = cls(connection, timeout)
+        try:
+            connection.reset_input_buffer()
+            deadline = time.monotonic() + 6.0
+            next_hello = 0.0
+            while (now := time.monotonic()) < deadline:
+                if now >= next_hello:
+                    board._write("WP HELLO")
+                    next_hello = now + 0.6
+                if board._readline() == cls._READY:
+                    board._exchange(0, allow_ready=True)
+                    return board
+            raise BoardIdentityMismatch(f"{port}: no WhichPing Nano18 firmware response.")
+        except (HardwareError, OSError) as error:
+            with suppress(HardwareError):
+                board.close()
+            if isinstance(error, OSError):
+                raise HardwareError(f"cannot initialize {port}: {error}") from error
+            raise
+
+    def apply(self, states: dict[int, int]) -> None:
+        if len(states) > self.MAX_ACTIVE or any(
+            pin not in _DEMO_CHANNELS or state != 1 for pin, state in states.items()
+        ):
+            raise HardwareError("Nano18 requires at most three solid LED outputs per board.")
+        self._exchange(sum(1 << (pin - 2) for pin in states))
+
+    def clear(self) -> None:
+        self._exchange(0)
+
+    def read_channels(self) -> dict[int, int]:
+        """Renew the watchdog and read the board's actual mask."""
+        mask = self._exchange()
+        return {pin: 1 for pin in _DEMO_CHANNELS if mask & (1 << (pin - 2))}
+
+    def close(self) -> None:
+        try:
+            self._connection.close()
+        except OSError as error:
+            raise HardwareError(f"serial close failed: {error}") from error
+
+    def _write(self, command: str) -> None:
+        try:
+            self._connection.write(f"{command}\n".encode("ascii"))
+            self._connection.flush()
+        except OSError as error:
+            raise HardwareError(f"serial write failed: {error}") from error
+
+    def _readline(self) -> str | None:
+        try:
+            raw = self._connection.readline(64)
+        except OSError as error:
+            raise HardwareError(f"serial read failed: {error}") from error
+        if len(self._partial) + len(raw) >= 64:
+            raise HardwareError("overlong Nano18 serial response")
+        if not raw.endswith(b"\n"):
+            self._partial.extend(raw)
+            return None
+        if self._partial:
+            self._partial.extend(raw)
+            raw = bytes(self._partial)
+            self._partial.clear()
+        return raw.decode("ascii", errors="replace").rstrip("\r\n")
+
+    def _exchange(self, mask: int | None = None, *, allow_ready: bool = False) -> int:
+        self._seq = self._seq % 2147483647 + 1
+        seq = str(self._seq)
+        payload = "PING" if mask is None else f"{mask:05X}"
+        self._write(f"WP {seq} {payload}")
+        deadline = time.monotonic() + self._timeout
+        while time.monotonic() < deadline:
+            line = self._readline()
+            if line is None:
+                continue
+            if line == self._READY and not allow_ready:
+                raise HardwareError("Nano18 restarted during communication.")
+            fields = line.split()
+            if fields[:3] == ["WP", "ERR", seq]:
+                raise HardwareError(f"Nano18 rejected {payload!r}: {line}")
+            if fields[:3] != ["WP", "ACK", seq]:
+                continue
+            if len(fields) != 4 or not self._MASK.fullmatch(fields[3]):
+                raise HardwareError(f"invalid Nano18 ACK: {line!r}")
+            received = int(fields[3], 16)
+            if received >= 1 << len(_DEMO_CHANNELS) or received.bit_count() > self.MAX_ACTIVE:
+                raise HardwareError(f"invalid Nano18 output mask: {fields[3]!r}")
+            if mask is not None and received != mask:
+                raise HardwareError(f"Nano18 ACK mask {received:05X} does not match {payload}")
+            return received
+        raise HardwareError(f"no Nano18 ACK for {payload!r} within {self._timeout}s")

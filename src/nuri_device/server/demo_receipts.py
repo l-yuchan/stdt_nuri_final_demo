@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3  # Earlier tickets recorded the 3F programs as 1F.
 _TTL_SECONDS = 24 * 60 * 60
 _CODE_PATTERN = re.compile(r"NURI1:[A-Za-z0-9_-]{32}")
 _CREATE_RECEIPTS = """

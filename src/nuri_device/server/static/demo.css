@@ -24,6 +24,38 @@
   }
 
   #start-screen, #result-screen { text-align: center; }
+  #start-screen { width: min(100%, 42rem); }
+  .start-instructions { margin-top: .75rem; }
+  #start-interview {
+    margin-top: 1.25rem;
+    min-width: 9rem;
+    padding: .65rem 1.5rem;
+    border: 1px solid transparent;
+    border-radius: .55rem;
+    background: #26745c;
+    color: #fff;
+    font-size: 1.25rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  #start-interview:hover { background: #205f4c; }
+  .ticket-instructions { margin-top: 1.5rem; }
+  .ticket-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: .5rem;
+    margin-top: .75rem;
+  }
+  .ticket-actions button {
+    padding: .4rem .8rem;
+    border: 1px solid #82988d;
+    border-radius: .35rem;
+    background: #fff;
+    color: inherit;
+    cursor: pointer;
+  }
+
   #question-screen { width: min(100%, 47rem); }
 
   #result-screen { width: min(100%, 34rem); }
@@ -67,36 +99,5 @@
     height: min(55vh, 28rem);
     margin: 0 auto 1rem;
     object-fit: contain;
-  }
-
-  #camera-dialog {
-    width: min(35rem, calc(100% - 2rem));
-    padding: 1.25rem;
-    border: 1px solid #82988d;
-    border-radius: .8rem;
-    background: #fff;
-    color: inherit;
-  }
-
-  #camera-dialog::backdrop { background: rgb(25 44 41 / .65); }
-  #camera-preview {
-    display: block;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    max-height: 60vh;
-    margin-top: .75rem;
-    border-radius: .5rem;
-    background: #192c29;
-    object-fit: contain;
-  }
-
-  #cancel-camera {
-    margin-top: .75rem;
-    padding: .35rem .8rem;
-    border: 1px solid #82988d;
-    border-radius: .35rem;
-    background: #fff;
-    color: inherit;
-    cursor: pointer;
   }
 }

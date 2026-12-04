@@ -1,0 +1,9 @@
+MediaPipe Tasks Vision 0.10.21, from Google LLC.
+https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-0.10.21.tgz
+Source: https://github.com/google-ai-edge/mediapipe/tree/v0.10.21
+
+EfficientDet-Lite0 Object Detector (int8), model version 1, from MediaPipe.
+https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite
+SHA-256: 0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb
+
+Both are redistributed unchanged under the Apache License, Version 2.0 (LICENSE).

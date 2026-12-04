@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -22,6 +24,9 @@ def test_device_settings_are_local_and_activate_after_restart(config: AppConfig)
         assert client.get("/static/admin.html").status_code == 404
 
         before = client.get("/api/admin/settings").json()
+        assert before["led_wiring"] == "data/demo_led_wiring.csv"
+        assert before["led_protocol"] == "nano18"
+        assert "demo_wiring" not in before["saved"]["led"]
         draft = before["saved"]
         old_max = before["active"]["audio"]["max_seconds"]
         new_max = old_max + 5
@@ -40,6 +45,25 @@ def test_device_settings_are_local_and_activate_after_restart(config: AppConfig)
     with _client(config) as restarted:
         assert restarted.get("/api/demo").json()["voice"]["max_seconds"] == new_max
         assert not restarted.get("/api/admin/settings").json()["restart_required"]
+
+
+def test_old_admin_wiring_is_ignored_but_other_settings_survive(config: AppConfig) -> None:
+    with _client(config) as client:
+        draft = client.get("/api/admin/settings").json()["saved"]
+        draft["led"]["demo_wiring"] = "no-longer-present.csv"
+        draft["audio"]["max_seconds"] = 42
+        assert client.put("/api/admin/settings", json=draft).status_code == 422
+
+    path = config.runs_dir / "device-settings.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(draft), encoding="utf-8")
+    with _client(config) as restarted:
+        state = restarted.get("/api/admin/settings").json()
+        assert state["led_wiring"] == "data/demo_led_wiring.csv"
+        assert state["active"]["audio"]["max_seconds"] == 42
+        assert not state["restart_required"]
+        assert restarted.put("/api/admin/settings", json=state["saved"]).status_code == 200
+    assert "demo_wiring" not in json.loads(path.read_bytes())["led"]
 
 
 @pytest.mark.parametrize(

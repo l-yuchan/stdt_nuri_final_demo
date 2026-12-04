@@ -22,10 +22,13 @@ from httpx2 import Response
 from serial.tools import list_ports
 
 from nuri_device.config import AppConfig
+from nuri_device.hardware.audio_in import SoundDeviceMicrophone
+from nuri_device.hardware.audio_out import SapiSpeaker
+from nuri_device.hardware.base import HardwareError
 from nuri_device.ml.scorer import AreaScorer
-from nuri_device.server import demo
+from nuri_device.server import demo, demo_voice
 from nuri_device.server.demo import create_demo_app
-from nuri_device.server.demo_receipts import SavedReceipt
+from nuri_device.server.demo_receipts import ReceiptStore, SavedReceipt
 from nuri_device.server.receipt_printer import ReceiptPrinter, ReceiptPrintError
 
 
@@ -100,6 +103,10 @@ def test_arduino_demo_exposes_port_assignments(
     config = replace(config, led=replace(config.led, backend="arduino"))
     port = {"device": "COM3", "description": "USB Serial"}
     monkeypatch.setattr(list_ports, "comports", lambda: [SimpleNamespace(**port)])
+    config.runs_dir.mkdir()
+    (config.runs_dir / "arduino-ports.json").write_text(
+        '{"A":"COM3","B":null,"C":null,"D":null}', encoding="utf-8"
+    )
     with _local_client(config) as client:
         assert client.get("/api/demo").json()["arduino"] is True
         response = client.get("/api/demo/arduino-ports")
@@ -145,11 +152,47 @@ def test_interview_uses_the_shipped_model_and_official_art(config: AppConfig) ->
         activities = payload["recommendation"]["activities"]
         assert [item["id"] for item in activities] == [7, 10, 9, 3, 12]
         assert activities[0]["title"] == "알록달록 물총 그림"
-        assert [item["floor"] for item in activities] == [1] * 5
+        assert {item["floor"] for item in activities} == {3}
         assert "layout" not in payload
         assert answer not in result.text
         assert payload["ticket"]["qr_image_url"].startswith("data:image/svg+xml;base64,")
         assert payload["led_unavailable"] == []
+
+
+def test_full_catalog_routes_by_default_without_an_admin_csv(
+    config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(AreaScorer, "score", _art_score)
+    data_dir = tmp_path / "data"
+    copytree(config.data_dir, data_dir)
+    config = replace(config, data_dir=data_dir)
+    recommendations = data_dir / "demo_recommendations.json"
+    activities = json.loads(recommendations.read_bytes())
+    activities["activities_by_character"]["07"] = [33, 46, 52, 53, 51]
+    recommendations.write_text(json.dumps(activities), encoding="utf-8")
+
+    with _local_client(config) as client:
+        result = _scene(client, _start(client))
+        assert result.status_code == 200
+        payload = result.json()
+        assert [
+            (item["program_id"], item["floor"], item["title"])
+            for item in payload["recommendation"]["activities"]
+        ] == [
+            ("B1-17", -1, "우주 퀴즈"),
+            ("1F-13", 1, "격려 배달원"),
+            ("1F-19", 1, "보다 · 작품 ②"),
+            ("1F-20", 1, "보다 · 작품 ③"),
+            ("1F-18", 1, "다 같이, 안녕!"),
+        ]
+        code = payload["ticket"]["code"]
+        ticket = ReceiptStore(config.runs_dir / "demo-receipts.sqlite3").load(code)
+        assert ticket is not None
+        assert ticket.wiring == {33: ("C", 11), 46: ("A", 18), 52: ("D", 18), 53: ("D", 19)}
+        assert payload["led"]["unmapped"] == [51]
+        replayed = _replay(client, _start(client, "replay"), code)
+        assert replayed.status_code == 200
+        assert replayed.json()["recommendation"] == payload["recommendation"]
 
 
 def test_scores_answers_once_in_question_order(
@@ -255,7 +298,6 @@ def test_delayed_score_cannot_save_or_replace_the_scene(
                 result = _scene(client, second, "다음 면담")
                 assert result.status_code == 200
                 expected_led = result.json()["led"]
-                assert expected_led["unmapped"] == [1, 4, 11, 13, 15]
                 assert _reset(client, first) == {"applied": False, "led": expected_led}
             else:
                 cleared = _reset(client, first)
@@ -326,9 +368,9 @@ def test_replay_restores_saved_art_activities_and_only_unchanged_routes(
     wiring.write_text("activity_id,board,pin\n12,C,D3\n7,B,D8\n3,A,D2\n", encoding="utf-8")
     data_dir = tmp_path / "data"
     copytree(config.data_dir, data_dir)
-    exhibits_path = data_dir / "exhibits.json"
+    exhibits_path = data_dir / "demo_exhibits.json"
     exhibits = json.loads(exhibits_path.read_bytes())
-    exhibits["exhibits"][11]["floor"] = 2
+    next(item for item in exhibits["exhibits"] if item["id"] == 12)["floor"] = 2
     exhibits_path.write_text(json.dumps(exhibits), encoding="utf-8")
     recommendations = data_dir / "demo_recommendations.json"
     activities = json.loads(recommendations.read_bytes())
@@ -420,7 +462,7 @@ def test_receipt_write_failure_keeps_interview_result_and_leds(
         payload = result.json()
         assert payload["ticket"] is None
         assert payload["character"]["id"] == "07"
-        assert payload["led"]["unmapped"] == [3, 7, 11, 12, 15]
+        assert payload["led"]["unmapped"] == []
 
 
 def test_duplicate_physical_route_stops_startup(config: AppConfig, tmp_path: Path) -> None:
@@ -437,6 +479,140 @@ def test_cross_origin_page_cannot_start_capture(config: AppConfig) -> None:
             "/api/demo/voice/start", headers={"Origin": "https://different.example"}
         )
         assert response.status_code == 403
+
+
+@pytest.fixture
+def presence_config(config: AppConfig) -> AppConfig:
+    return replace(config, speaker=replace(config.speaker, enabled=True, backend="sapi"))
+
+
+def test_presence_guides_only_when_idle_after_current_session_ends(
+    presence_config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spoken: list[str] = []
+    monkeypatch.setattr(SapiSpeaker, "speak", lambda _speaker, text: spoken.append(text))
+    with _local_client(presence_config) as client:
+        first = _start(client)
+        current = _start(client)
+        assert not _reset(client, first)["applied"]
+        assert client.post("/api/demo/presence").status_code == 204
+        assert spoken == []
+
+        assert _reset(client, current)["applied"]
+        replay = _start(client, "replay")
+        assert client.post("/api/demo/presence").status_code == 204
+        assert spoken == []
+
+        assert not _reset(client, replay)["applied"]  # It was pending, not the scene owner.
+        response = client.post("/api/demo/presence", headers={"Origin": "http://127.0.0.1"})
+        assert response.status_code == 204
+        assert response.content == b""
+        assert spoken == [
+            "시작 버튼을 눌러 아이의 성향과 추천 체험을 검사할 수 있습니다. "
+            "티켓의 QR 코드를 인식하면 검사 결과를 확인해볼 수 있어요."
+        ]
+
+
+@pytest.mark.parametrize(
+    ("base_url", "peer", "origin"),
+    [
+        ("http://kiosk.example", "127.0.0.1", None),
+        ("http://localhost", "192.0.2.1", None),
+        ("http://localhost", "127.0.0.1", "https://different.example"),
+    ],
+)
+def test_presence_is_limited_to_the_local_kiosk(
+    presence_config: AppConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str,
+    peer: str,
+    origin: str | None,
+) -> None:
+    def unexpected_guide(_speaker: SapiSpeaker, _text: str) -> None:
+        pytest.fail("An unauthorized client played the guide")
+
+    monkeypatch.setattr(SapiSpeaker, "speak", unexpected_guide)
+    with TestClient(
+        create_demo_app(presence_config), base_url=base_url, client=(peer, 50000)
+    ) as client:
+        response = client.post(
+            "/api/demo/presence", headers={"Origin": origin} if origin is not None else None
+        )
+        assert response.status_code == 403
+
+
+@pytest.mark.parametrize(("backend", "enabled"), [("sapi", False), ("null", True)])
+def test_presence_is_silent_when_speech_is_disabled(
+    config: AppConfig, monkeypatch: pytest.MonkeyPatch, backend: str, enabled: bool
+) -> None:
+    def unexpected_guide(_speaker: SapiSpeaker, _text: str) -> None:
+        pytest.fail("Silent mode played the guide")
+
+    config = replace(config, speaker=replace(config.speaker, backend=backend, enabled=enabled))
+    monkeypatch.setattr(SapiSpeaker, "speak", unexpected_guide)
+    with _local_client(config) as client:
+        assert client.post("/api/demo/presence").status_code == 204
+
+
+def test_presence_does_not_overlap_guide_or_recording_and_allows_start(
+    presence_config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release = Event(), Event()
+    spoken: list[str] = []
+    mic_starts: list[SoundDeviceMicrophone] = []
+
+    def speak(_speaker: SapiSpeaker, text: str) -> None:
+        spoken.append(text)
+        entered.set()
+        assert release.wait(3)
+
+    monkeypatch.setattr(SapiSpeaker, "speak", speak)
+    monkeypatch.setattr(demo_voice, "_voice_available", lambda _audio: True)
+    monkeypatch.setattr(SoundDeviceMicrophone, "start", lambda mic: mic_starts.append(mic))
+    monkeypatch.setattr(SoundDeviceMicrophone, "cancel", lambda _mic: None)
+    with _local_client(presence_config) as client, ThreadPoolExecutor(2) as executor:
+        pending = executor.submit(client.post, "/api/demo/presence")
+        try:
+            assert entered.wait(3)
+            duplicate = executor.submit(client.post, "/api/demo/presence").result(timeout=2)
+            assert duplicate.status_code == 204
+            session = executor.submit(_start, client).result(timeout=2)
+            blocked = executor.submit(client.post, "/api/demo/voice/start").result(timeout=2)
+            assert blocked.status_code == 409
+            assert "안내가 끝나면 F2" in blocked.json()["detail"]
+            assert not mic_starts
+        finally:
+            release.set()
+        assert pending.result(timeout=3).status_code == 204
+
+        retry = client.post("/api/demo/voice/start")
+        assert retry.status_code == 200
+        assert len(mic_starts) == 1
+        assert _reset(client, session)["applied"]
+        assert client.post("/api/demo/presence").status_code == 204
+        assert len(spoken) == 1
+        assert client.post("/api/demo/voice/cancel", json=retry.json()).status_code == 204
+
+
+def test_presence_speaker_failure_is_localized_and_allows_retry(
+    presence_config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = False
+
+    def speak(_speaker: SapiSpeaker, _text: str) -> None:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise HardwareError("private diagnostics")
+
+    monkeypatch.setattr(SapiSpeaker, "speak", speak)
+    with _local_client(presence_config) as client:
+        response = client.post("/api/demo/presence")
+        assert response.status_code == 503
+        assert response.json()["detail"] == (
+            "음성 안내를 재생할 수 없습니다. 스피커를 확인해 주세요."
+        )
+        assert client.post("/api/demo/presence").status_code == 204
 
 
 @pytest.fixture

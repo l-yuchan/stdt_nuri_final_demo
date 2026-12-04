@@ -59,9 +59,12 @@ async function scanQueues() {
   }
 }
 
-function renderSettings({ active, saved, restart_required }) {
+function renderSettings({ active, saved, restart_required, led_wiring, led_protocol }) {
   $("led-backend").value = saved.led.backend;
-  $("led-wiring").value = saved.led.demo_wiring ?? "";
+  $("led-wiring").textContent = led_wiring;
+  $("arduino-wiring-help").textContent = led_protocol === "nano18"
+    ? "A: 지하 1층 · B: 1층 · C: 2층 · D: 3층 보드입니다. Nano18 응답에는 층 정보가 없으므로 D2 시험으로 실제 배정을 확인해 주세요."
+    : "v2 펌웨어 응답에서 보드 슬롯을 확인합니다.";
   $("mic-backend").value = saved.audio.mic_backend;
   $("mic-input").value = saved.audio.input_device ?? "";
   $("transcriber").value = saved.audio.transcriber;
@@ -78,7 +81,7 @@ function renderSettings({ active, saved, restart_required }) {
   const { led, audio, printing } = active;
   const values = [
     ["LED 모드", led.backend === "arduino" ? "Arduino 보드 사용" : "실제 LED 제어 안 함"],
-    ["LED 배선 CSV", led.demo_wiring || "등록 안 함"],
+    ["LED 펌웨어", led_protocol === "nano18" ? "Nano18" : "4보드 v2"],
     ["마이크", audio.mic_backend === "sounddevice" ? "사용 (sounddevice)" : "사용 안 함"],
     ["마이크 이름 또는 번호", audio.input_device ?? "자동 선택"],
     ["음성 인식 방식", audio.transcriber === "none" ? "사용 안 함"
@@ -105,7 +108,7 @@ function renderSettings({ active, saved, restart_required }) {
 function settingsDraft() {
   const microphone = $("mic-input").value.trim();
   return {
-    led: { backend: $("led-backend").value, demo_wiring: $("led-wiring").value.trim() || null },
+    led: { backend: $("led-backend").value },
     audio: {
       mic_backend: $("mic-backend").value,
       input_device: /^\d+$/.test(microphone) && Number.isSafeInteger(Number(microphone))

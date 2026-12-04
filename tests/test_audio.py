@@ -11,14 +11,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from nuri_device.hardware import audio_in
+from nuri_device.hardware import audio_in, audio_out
 from nuri_device.hardware.audio_in import (
     SoundDeviceMicrophone,
     WhisperCliTranscriber,
     _input_settings,
     _read_pcm16,
 )
-from nuri_device.hardware.audio_out import pick_output_device
+from nuri_device.hardware.audio_out import SapiSpeaker, pick_output_device
 from nuri_device.hardware.base import HardwareError
 
 
@@ -148,6 +148,32 @@ def test_display_audio_is_skipped_for_real_speakers() -> None:
 def test_explicit_output_device_wins() -> None:
     fake = FakeSoundDevice([_output("\uc2a4\ud53c\ucee4(Realtek(R) Audio)", 2)])
     assert pick_output_device(fake, 5) == 5
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_transient_sapi_audio_is_removed_after_playback(monkeypatch, failure):
+    played = []
+
+    def synthesize(path, text, _voice):
+        path.write_text(text, encoding="utf-8")
+
+    def play(path, device):
+        assert path.read_text(encoding="utf-8") == "안내"
+        assert device == "내장 스피커"
+        played.append(path)
+        if failure:
+            raise HardwareError("speaker disconnected")
+
+    monkeypatch.setattr(audio_out, "_write_sapi_wav", synthesize)
+    monkeypatch.setattr(audio_out, "_play_wav", play)
+    speaker = SapiSpeaker(None, device="내장 스피커")
+    if failure:
+        with pytest.raises(HardwareError, match="speaker disconnected"):
+            speaker.speak("안내")
+    else:
+        speaker.speak("안내")
+
+    assert played and not played[0].exists()
 
 
 def test_whisper_cli_times_out_and_releases_the_windows_wrapper(tmp_path, monkeypatch):

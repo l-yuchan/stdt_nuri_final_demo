@@ -81,7 +81,7 @@ def _activity_lines(
             raise ValueError
         if type(floor) is not int:
             raise ValueError
-        entries.append((title, f"{floor}층"))
+        entries.append((title, f"지하 {-floor}층" if floor < 0 else f"{floor}층"))
 
     orders = [f"{number}." for number in range(1, len(entries) + 1)]
     title_x = margin + max(_text_width(order, font) for order in orders) + gap

@@ -1,4 +1,4 @@
-"""Route a demo map scene to four independently identified USB LED boards."""
+"""Route a demo map scene to four assigned USB LED boards."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from nuri_device.hardware.base import HardwareError
-from nuri_device.hardware.led_arduino import ArduinoLed, BoardIdentityMismatch
+from nuri_device.hardware.led_arduino import ArduinoLed, BoardIdentityMismatch, Nano18Led
 
 if TYPE_CHECKING:
     from nuri_device.config import LedConfig
@@ -27,7 +27,7 @@ class _Board:
     port: str | None
     state: str
     message: str
-    led: ArduinoLed | None = None
+    led: ArduinoLed | Nano18Led | None = None
     retry_after: float = 0.0
     confirmed: dict[int, int] = field(default_factory=dict)
     confirmed_until: float = 0.0
@@ -37,13 +37,14 @@ class ArduinoMap:
     """Keep a single desired scene while individual boards come and go.
 
     The caller serializes operations, including periodic refresh and identify.
-    Only a complete v2 query from the assigned board confirms an active channel.
+    Only an acknowledged query from the assigned board confirms active channels.
     """
 
     def __init__(self, wiring: dict[int, tuple[str, int]], config: LedConfig) -> None:
         self._wiring = wiring
         self._config = config
         self._backend = "arduino" if config.backend == "arduino" else "mock"
+        self._nano = self._backend == "arduino" and config.demo_protocol == "nano18"
         self._boards = {
             slot: (
                 _Board(None, "unassigned", "No serial port assigned.")
@@ -54,15 +55,17 @@ class ArduinoMap:
         }
         self._target: dict[str, dict[int, int]] = {slot: {} for slot in _SLOTS}
         self._unmapped: tuple[int, ...] = ()
+        self._limited: tuple[int, ...] = ()
 
     @property
     def name(self) -> str:
         return self._backend
 
     def apply(self, states: dict[int, int]) -> None:
-        """Replace the entire scene; retain only this target for reconnects."""
+        """Replace the scene, taking the first three requested LEDs per Nano18 board."""
         target: dict[str, dict[int, int]] = {slot: {} for slot in _SLOTS}
         unmapped = []
+        limited = []
         for activity, state in states.items():
             if state == 0:
                 continue
@@ -71,9 +74,13 @@ class ArduinoMap:
                 unmapped.append(activity)
             else:
                 slot, pin = wire
-                target[slot][pin] = state
+                if self._nano and len(target[slot]) == Nano18Led.MAX_ACTIVE:
+                    limited.append(activity)
+                else:
+                    target[slot][pin] = 1 if self._nano else state
         self._target = target
         self._unmapped = tuple(sorted(unmapped))
+        self._limited = tuple(sorted(limited))
         for slot, board in self._boards.items():
             if board.led is not None:
                 try:
@@ -130,12 +137,15 @@ class ArduinoMap:
             if not force and time.monotonic() < board.retry_after:
                 continue
             try:
-                led = ArduinoLed.connect(
-                    port,
-                    self._config.baudrate,
-                    self._config.ack_timeout_s,
-                    expected_slot=slot,
-                )
+                if self._nano:
+                    led = Nano18Led.connect(port, self._config.baudrate, self._config.ack_timeout_s)
+                else:
+                    led = ArduinoLed.connect(
+                        port,
+                        self._config.baudrate,
+                        self._config.ack_timeout_s,
+                        expected_slot=slot,
+                    )
                 board.led = led
                 self._synchronize(board, led, self._target[slot], reset=True)
             except HardwareError as error:
@@ -151,10 +161,15 @@ class ArduinoMap:
             raise HardwareError(f"LED board {slot} is not ready: {board.message}")
         target = self._target[slot]
         try:
-            if _IDENTIFY_PIN in target:
-                led.set_channel(_IDENTIFY_PIN, 0)
+            if isinstance(led, Nano18Led):
+                led.clear()
                 time.sleep(_IDENTIFY_GAP_S)
-            led.set_channel(_IDENTIFY_PIN, 1)
+                led.apply({_IDENTIFY_PIN: 1})
+            else:
+                if _IDENTIFY_PIN in target:
+                    led.set_channel(_IDENTIFY_PIN, 0)
+                    time.sleep(_IDENTIFY_GAP_S)
+                led.set_channel(_IDENTIFY_PIN, 1)
             time.sleep(_IDENTIFY_PULSE_S)
         finally:
             try:
@@ -178,6 +193,7 @@ class ArduinoMap:
             },
             "states": states,
             "unmapped": list(self._unmapped),
+            "limited": list(self._limited),
         }
 
     def close(self) -> None:
@@ -185,6 +201,7 @@ class ArduinoMap:
         for target in self._target.values():
             target.clear()
         self._unmapped = ()
+        self._limited = ()
         for board in self._boards.values():
             error = self._disconnect(board, clear=True)
             if error is not None:
@@ -195,7 +212,7 @@ class ArduinoMap:
     @staticmethod
     def _synchronize(
         board: _Board,
-        led: ArduinoLed,
+        led: ArduinoLed | Nano18Led,
         target: dict[int, int],
         *,
         reset: bool = False,
@@ -212,8 +229,14 @@ class ArduinoMap:
             raise HardwareError(
                 f"LED state did not match the scene: wanted {target}, read {actual}"
             )
-        board.confirmed, board.confirmed_until = actual, queried_at + _LEASE_S
-        board.state, board.message = "ready", "Board identity and LED state verified."
+        if isinstance(led, Nano18Led):
+            lease = led.WATCHDOG_S
+            message = "Nano18 firmware response verified; confirm the floor with the D2 test."
+        else:
+            lease = _LEASE_S
+            message = "Board identity and LED state verified."
+        board.confirmed, board.confirmed_until = actual, queried_at + lease
+        board.state, board.message = "ready", message
 
     def _fail(self, board: _Board, error: HardwareError) -> None:
         cleanup_error = self._disconnect(board, clear=True)

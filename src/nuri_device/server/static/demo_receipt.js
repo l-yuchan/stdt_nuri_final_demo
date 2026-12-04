@@ -26,7 +26,7 @@
       name.textContent = title;
       const level = document.createElement("span");
       level.className = "receipt-floor";
-      level.textContent = `${floor}층`;
+      level.textContent = floor < 0 ? `지하 ${-floor}층` : `${floor}층`;
       row.append(name, level);
       item.append(row);
       list.append(item);

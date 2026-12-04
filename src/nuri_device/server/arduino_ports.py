@@ -14,7 +14,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, ValidationError
-from serial.tools import list_ports
+
+from nuri_device.hardware.led_arduino import list_serial_ports
 
 logger = logging.getLogger(__name__)
 
@@ -65,13 +66,12 @@ def _port_key(device: str) -> str:
 
 def _list_ports() -> list[_Port]:
     try:
-        return [
-            _Port(device=port.device, description=port.description or port.device)
-            for port in sorted(list_ports.comports(), key=lambda port: port.device)
-        ]
+        ports = list_serial_ports()
     except OSError as exc:
         logger.exception("Could not enumerate serial ports")
         raise HTTPException(500, "USB 포트 목록을 읽을 수 없습니다.") from exc
+
+    return [_Port(device=device, description=description) for device, description in ports]
 
 
 def _read_assignments(path: Path) -> _Assignments:
@@ -127,15 +127,14 @@ def _validate_assignments(
     return _Assignments.model_validate(updated)
 
 
-def get_arduino_connections(runs_dir: Path) -> tuple[dict[str, str | None], set[str]]:
+def get_arduino_connections(path: Path) -> tuple[dict[str, str | None], set[str]]:
     """Read assigned slots and currently visible ports without opening them."""
-    assignments = _read_assignments(runs_dir / "arduino-ports.json").model_dump()
+    assignments = _read_assignments(path).model_dump()
     return assignments, {port.device for port in _list_ports()}
 
 
-def arduino_port_router(runs_dir: Path) -> APIRouter:
-    """Create the demo's USB port reservation API under the given run directory."""
-    path = runs_dir / "arduino-ports.json"
+def arduino_port_router(path: Path) -> APIRouter:
+    """Create the demo's USB port reservation API for the given settings file."""
     router = APIRouter(route_class=_ReservationRoute)
     update_lock = Lock()
 

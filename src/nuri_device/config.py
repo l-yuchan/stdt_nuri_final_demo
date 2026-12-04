@@ -31,6 +31,7 @@ class LedConfig:
     primary_state: int = 1
     secondary_state: int = 2
     demo_wiring: Path | None = None
+    demo_protocol: Literal["nano18", "v2"] = "nano18"
     rpi_pins: tuple[int, ...] = (
         17,
         27,
@@ -49,6 +50,11 @@ class LedConfig:
         23,
         18,
     )
+
+    def __post_init__(self) -> None:
+        """Reject unsupported demo controller protocols at configuration load."""
+        if self.demo_protocol not in ("nano18", "v2"):
+            raise ValueError(f"unknown demo LED protocol: {self.demo_protocol!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,9 +123,14 @@ class AppConfig:
     printing: PrintConfig = field(default_factory=PrintConfig)
 
     @property
-    def exhibits_path(self) -> Path:
-        """Path to the exhibit metadata JSON."""
-        return self.data_dir / "exhibits.json"
+    def demo_exhibits_path(self) -> Path:
+        """Path to the full exhibition program catalog for the kiosk."""
+        return self.data_dir / "demo_exhibits.json"
+
+    @property
+    def demo_wiring_path(self) -> Path:
+        """Use the shipped demo wiring unless the boot TOML specifies another map."""
+        return self.led.demo_wiring or self.data_dir / "demo_led_wiring.csv"
 
     @property
     def layout_path(self) -> Path:

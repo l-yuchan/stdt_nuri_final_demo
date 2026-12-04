@@ -70,10 +70,11 @@ def build_transcriber(config: AppConfig) -> Transcriber:
     return NullTranscriber()
 
 
-def _build_speaker(config: AppConfig) -> Speaker:
+def build_speaker(config: AppConfig, *, keep_wav: bool = True) -> Speaker:
+    """Build speech output, optionally keeping synthesized WAVs for diagnostics."""
     if not config.speaker.enabled or config.speaker.backend == "null":
         return NullSpeaker()
-    output_dir = config.runs_dir / "audio"
+    output_dir = config.runs_dir / "audio" if keep_wav else None
     if config.speaker.backend == "sapi":
         return SapiSpeaker(output_dir, device=config.speaker.output_device)
     if config.speaker.backend == "espeak":
@@ -93,7 +94,7 @@ def build_hardware(config: AppConfig) -> Hardware:
             max_seconds=config.audio.max_seconds,
             device=config.audio.input_device,
         )
-    speaker = _build_speaker(config)
+    speaker = build_speaker(config)
     if speaker.name == "null" and config.speaker.enabled:
         notes.append("TTS 엔진을 찾지 못해 소리 안내는 생략합니다")
     return Hardware(

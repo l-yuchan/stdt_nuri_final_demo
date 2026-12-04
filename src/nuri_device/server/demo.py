@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, TypeAdapter
 
 from nuri_device.hardware.base import HardwareError
+from nuri_device.hardware.factory import build_speaker
 from nuri_device.hardware.led_map import ArduinoMap
 from nuri_device.ml.bank import AREAS
 from nuri_device.ml.scorer import AreaScorer
@@ -47,6 +48,10 @@ STATIC_DIR = Path(__file__).with_name("static")
 LOGGER = logging.getLogger(__name__)
 BOARD_SLOTS = "ABCD"
 LED_REFRESH_SECONDS = 3.0
+_PRESENCE_GUIDE = (
+    "시작 버튼을 눌러 아이의 성향과 추천 체험을 검사할 수 있습니다. "
+    "티켓의 QR 코드를 인식하면 검사 결과를 확인해볼 수 있어요."
+)
 
 type SessionKind = Literal["interview", "replay"]
 
@@ -122,11 +127,12 @@ class Activities(BaseModel):
 
 
 class Exhibit(BaseModel):
-    """An activity and its verified floor."""
+    """A program and its floor from the exhibition catalog."""
 
     id: int
+    program_id: str
     title: str = Field(min_length=1)
-    floor: int = Field(gt=0)
+    floor: Literal[-1, 1, 2, 3]
 
 
 class DemoCatalog:
@@ -171,14 +177,15 @@ class DemoCatalog:
                 raise ValueError(f"Invalid demo recommendation for character {character.id}")
 
     @classmethod
-    def load(cls, data_dir: Path) -> Self:
+    def load(cls, config: AppConfig) -> Self:
         """Read the demo data independently of the one-shot prototype."""
+        data_dir = config.data_dir
         return cls(
             Interview.model_validate_json((data_dir / "demo_interview.json").read_bytes()),
             TypeAdapter(list[Character]).validate_json((data_dir / "sangsangi.json").read_bytes()),
             Activities.model_validate_json((data_dir / "demo_recommendations.json").read_bytes()),
             TypeAdapter(list[Exhibit]).validate_python(
-                json.loads((data_dir / "exhibits.json").read_bytes())["exhibits"]
+                json.loads(config.demo_exhibits_path.read_bytes())["exhibits"]
             ),
         )
 
@@ -226,12 +233,16 @@ def create_demo_app(config: AppConfig) -> FastAPI:
     """Serve the keyboard/voice kiosk and configured real Arduino outputs."""
     base_config = config
     config = apply_device_settings(base_config)
-    catalog = DemoCatalog.load(config.data_dir)
+    catalog = DemoCatalog.load(config)
     scorer = AreaScorer(config.ml.model_dir)
     voice = DemoVoice(config)
-    wiring = load_demo_wiring(config.led.demo_wiring, catalog.exhibits.keys())
+    speaker = build_speaker(config, keep_wav=False)
+    wiring = load_demo_wiring(config.demo_wiring_path, catalog.exhibits.keys())
     leds = ArduinoMap(wiring, config.led)
     arduino = leds.name == "arduino"
+    port_settings = config.runs_dir / (
+        "nano18-ports.json" if config.led.demo_protocol == "nano18" else "arduino-ports.json"
+    )
     store = ReceiptStore(config.runs_dir / "demo-receipts.sqlite3")
     print_queue = config.printing.queue.strip()
     printer = ReceiptPrinter(print_queue) if sys.platform == "win32" and print_queue else None
@@ -268,7 +279,7 @@ def create_demo_app(config: AppConfig) -> FastAPI:
         with led_lock:
             if arduino:
                 try:
-                    assigned, visible = get_arduino_connections(config.runs_dir)
+                    assigned, visible = get_arduino_connections(port_settings)
                 except HTTPException:
                     leds.refresh(dict.fromkeys(BOARD_SLOTS), set())
                     raise
@@ -316,7 +327,7 @@ def create_demo_app(config: AppConfig) -> FastAPI:
     app.include_router(admin_router(base_config, config))
     if arduino:
         app.include_router(
-            arduino_port_router(config.runs_dir),
+            arduino_port_router(port_settings),
             dependencies=[Depends(require_local_admin)],
             include_in_schema=False,
         )
@@ -353,6 +364,31 @@ def create_demo_app(config: AppConfig) -> FastAPI:
             "voice": {"available": voice.available, "max_seconds": voice.max_seconds},
         }
 
+    @app.post("/api/demo/presence", status_code=204, response_class=Response)
+    def presence(request: Request) -> None:
+        if not is_local_kiosk(request):
+            raise HTTPException(
+                403, "이 기기의 키오스크 화면에서만 음성 안내를 재생할 수 있습니다."
+            )
+        if speaker.name == "null":
+            return
+        # Reserve against session start without holding the session lock during playback.
+        with led_lock:
+            if pending_replay is not None or (owner is not None and owner[1] is not None):
+                return
+            if not voice.try_begin_guide():
+                return
+
+        try:
+            speaker.speak(_PRESENCE_GUIDE)
+        except (HardwareError, OSError, ImportError):
+            LOGGER.warning("Could not play the presence guide.", exc_info=True)
+            raise HTTPException(
+                503, "음성 안내를 재생할 수 없습니다. 스피커를 확인해 주세요."
+            ) from None
+        finally:
+            voice.end_guide()
+
     @app.post("/api/demo/session")
     def start_session(start: SessionStart) -> dict[str, str]:
         nonlocal owner, pending_replay, active_ticket
@@ -380,8 +416,8 @@ def create_demo_app(config: AppConfig) -> FastAPI:
         except OSError:
             raise HTTPException(503, "결과 그림을 읽을 수 없습니다.") from None
         primary, *secondary = display["recommendation"]["activities"]
-        states = {item["id"]: config.led.secondary_state for item in secondary}
-        states[primary["id"]] = config.led.primary_state
+        states = {primary["id"]: config.led.primary_state}
+        states.update((item["id"], config.led.secondary_state) for item in secondary)
         with led_lock:
             if owner != (submission.session_id, "interview"):
                 raise stale_session()

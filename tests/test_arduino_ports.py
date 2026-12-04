@@ -13,7 +13,7 @@ EMPTY = dict(A=None, B=None, C=None, D=None)
 
 def _client(runs_dir):
     app = FastAPI()
-    app.include_router(arduino_port_router(runs_dir))
+    app.include_router(arduino_port_router(runs_dir / "arduino-ports.json"))
     return TestClient(app)
 
 

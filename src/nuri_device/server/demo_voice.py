@@ -74,16 +74,38 @@ class DemoVoice:
         self._lock = Lock()
         self._take: _Take | None = None
         self._transcribing = False
+        self._guide_playing = False
         self._closed = False
         self.router = APIRouter(prefix="/api/demo/voice")
         self.router.add_api_route("/start", self._start, methods=["POST"])
         self.router.add_api_route("/stop", self._stop, methods=["POST"])
         self.router.add_api_route("/cancel", self._cancel, methods=["POST"], status_code=204)
 
+    def try_begin_guide(self) -> bool:
+        """Reserve playback while the microphone is idle, without waiting for it."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if self._closed or self._guide_playing or self._take is not None or self._transcribing:
+                return False
+            self._guide_playing = True
+            return True
+        finally:
+            self._lock.release()
+
+    def end_guide(self) -> None:
+        """Allow recording again after guide output has ended."""
+        with self._lock:
+            self._guide_playing = False
+
     def _start(self) -> dict[str, str]:
         with self._lock:
             if not self.available or self._closed:
                 raise HTTPException(503, "음성 입력을 사용할 수 없습니다. 키보드로 입력해 주세요.")
+            if self._guide_playing:
+                raise HTTPException(
+                    409, "안내 음성이 재생 중입니다. 안내가 끝나면 F2를 눌러 다시 녹음해 주세요."
+                )
             if self._take is not None or self._transcribing:
                 raise HTTPException(
                     409, "이전 녹음을 처리하고 있습니다. 잠시 후 다시 시도해 주세요."
